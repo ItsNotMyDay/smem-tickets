@@ -188,21 +188,15 @@ function TicketList({ tickets, onOpen }: { tickets: TicketItem[]; onOpen: (id: s
   </div>;
 }
 
-function NewTicket({ categories, onCancel, onSubmit }: {
-  categories: Category[]; onCancel: () => void; onSubmit: (data: FormData) => Promise<void>;
+function NewTicket({ onCancel, onSubmit }: {
+  onCancel: () => void; onSubmit: (data: FormData) => Promise<void>;
 }) {
   const [subject, setSubject] = useState(""); const [description, setDescription] = useState("");
-  const [category, setCategory] = useState(categories[0]?.id || ""); const [priority, setPriority] = useState("P3");
-  const [deadline, setDeadline] = useState(() => {
-    const date = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    date.setMinutes(date.getMinutes() - date.getTimezoneOffset()); return date.toISOString().slice(0, 16);
-  });
   const [files, setFiles] = useState<File[]>([]); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setError(""); setBusy(true);
     const form = new FormData();
-    form.set("subject", subject); form.set("description", description); form.set("category_id", category);
-    form.set("priority", priority); form.set("requested_deadline", new Date(deadline).toISOString());
+    form.set("subject", subject); form.set("description", description);
     files.forEach((file) => form.append("files", file));
     try { await onSubmit(form); } catch (e) { setError(e instanceof Error ? e.message : "Не удалось создать заявку"); }
     finally { setBusy(false); }
@@ -210,24 +204,19 @@ function NewTicket({ categories, onCancel, onSubmit }: {
   return <div className="page-stack">
     <div className="page-heading"><div><span className="eyebrow muted">Новое обращение</span><h1>Создать заявку</h1><p>Опишите проблему — система зарегистрирует обращение и направит его на первую линию.</p></div><button className="button secondary" onClick={onCancel}><ArrowLeft size={16} /> Назад</button></div>
     <form className="surface-card form-card" onSubmit={submit}>
-      <div className="form-section-title"><span>01</span><div><b>Описание проблемы</b><small>Поля со звёздочкой обязательны</small></div></div>
+      <div className="form-section-title"><span>01</span><div><b>Описание проблемы</b><small>Укажите тему и подробности. Категорию, приоритет и сроки определит AI.</small></div></div>
       <label className="field-label">Тема обращения *<input maxLength={200} required placeholder="Например: Не подключается принтер в отделе продаж" value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
       <label className="field-label">Подробное описание *<textarea required rows={6} placeholder="Что произошло? Когда проблема появилась? Какие действия уже предпринимались?" value={description} onChange={(e) => setDescription(e.target.value)} /></label>
-      <div className="form-two-col">
-        <label className="field-label">Категория *<select required value={category} onChange={(e) => setCategory(e.target.value)}>{categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label className="field-label">Приоритет *<select value={priority} onChange={(e) => setPriority(e.target.value)}><option value="P1">P1 · Критический</option><option value="P2">P2 · Высокий</option><option value="P3">P3 · Средний</option><option value="P4">P4 · Низкий</option></select></label>
-      </div>
-      <label className="field-label">Желаемый срок исполнения *<input type="datetime-local" value={deadline} onChange={(e) => setDeadline(e.target.value)} required /></label>
+      <div className="notice info"><ShieldCheck size={16} /><span>После отправки AI определит категорию и приоритет, рассчитает сроки по SLA, при необходимости найдёт инструкцию в базе знаний или передаст заявку специалисту.</span></div>
       <label className="upload-zone"><input type="file" multiple onChange={(e) => {
         const selected = Array.from(e.target.files || []); setFiles(selected.slice(0, 5));
         if (selected.length > 5) setError("Добавлены первые пять файлов.");
       }} /><Paperclip size={18} /><b>Прикрепить файлы</b><span>До 5 файлов, не более 10 Мбайт каждый</span>{files.length > 0 && <small>{files.map((f) => f.name).join(" · ")}</small>}</label>
       {error && <div className="error-box"><AlertCircle size={16} />{error}</div>}
-      <div className="form-footer"><span><ShieldCheck size={15} /> После отправки заявке присваивается уникальный номер.</span><div><button type="button" className="button secondary" onClick={onCancel}>Отмена</button><button className="button primary" disabled={busy || !category}>{busy ? "Отправка…" : "Отправить заявку"}<ArrowUpRight size={16} /></button></div></div>
+      <div className="form-footer"><span><ShieldCheck size={15} /> После отправки заявке присваивается уникальный номер.</span><div><button type="button" className="button secondary" onClick={onCancel}>Отмена</button><button className="button primary" disabled={busy || !subject.trim() || !description.trim()}>{busy ? "Отправка…" : "Отправить заявку"}<ArrowUpRight size={16} /></button></div></div>
     </form>
   </div>;
 }
-
 function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, onFeedback, onSend }: {
   ticket: TicketDetail; currentUser: User; onBack: () => void; onRefresh: () => void;
   onStatus: (body: any) => Promise<void>; onFeedback: (body: any) => Promise<void>; onSend: (content: string) => Promise<void>;
@@ -267,8 +256,8 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
       <aside className="detail-aside">
         <section className="surface-card side-card"><div className="section-heading"><h3>Карточка заявки</h3></div>
           <InfoLine label="Заявитель" value={ticket.requester?.name} /><InfoLine label="Исполнитель" value={ticket.assignee?.name || "Не назначен"} />
-          <InfoLine label="Желаемый срок" value={formatDate(ticket.requested_deadline)} /><InfoLine label="Ответить до" value={formatDate(ticket.first_response_deadline)} />
-          <InfoLine label="Решить до" value={formatDate(ticket.resolution_deadline)} /><InfoLine label="Возвраты" value={String(ticket.returned_count || 0)} />
+          <InfoLine label="Ответить до" value={formatDate(ticket.first_response_deadline)} />
+          <InfoLine label="Срок решения (SLA)" value={formatDate(ticket.resolution_deadline)} /><InfoLine label="Возвраты" value={String(ticket.returned_count || 0)} />
           {ticket.previous_request_id && <InfoLine label="Предыдущая заявка" value={ticket.previous_request_id.slice(0, 8)} />}
         </section>
         {requester && ticket.status === "RESOLVED" && <section className="surface-card side-card action-card"><span className="eyebrow muted">Проверьте результат</span><h3>Проблема устранена?</h3><p>После подтверждения заявка будет закрыта. Её также можно вернуть на доработку.</p>
@@ -488,7 +477,7 @@ function ReportsPage({ summary }: { summary: Summary | null }) {
 }
 
 function AdminPage() {
-  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 20, enabled: false, confidence_threshold: 0.75 });
+  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 20, enabled: false });
   const [users, setUsers] = useState<User[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sla, setSla] = useState<any[]>([]);
@@ -602,7 +591,7 @@ function AdminPage() {
         <div><span className="eyebrow muted">OpenAI-compatible endpoint</span><h2><Sparkles size={19} /> Локальная языковая модель</h2></div>
         <span className={"publish-state " + (config.enabled ? "published" : "draft")}>{config.enabled ? "Включена" : "Отключена"}</span>
       </div>
-      <div className="notice info"><ShieldCheck size={16} /><span>Запросы отправляются на указанный внутренний адрес. Подключение к внешнему интернету не требуется.</span></div>
+      <div className="notice info"><ShieldCheck size={16} /><span>Модель должна поддерживать OpenAI-compatible tool calling: она сама вызывает поиск по опубликованной базе знаний и принимает решение о передаче специалисту.</span></div>
       <label className="toggle-line">
         <span><b>Использовать AI-первую линию</b><small>При сбое модель отключается для заявки, а обращение направляется специалисту.</small></span>
         <input type="checkbox" checked={config.enabled} onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} />
@@ -612,7 +601,7 @@ function AdminPage() {
       <label className="field-label">API key<input type="password" placeholder={config.api_key_configured ? "Ключ сохранён — введите новый, чтобы заменить" : "Оставьте пустым, если авторизация не нужна"} value={config.api_key} onChange={(e) => setConfig({ ...config, api_key: e.target.value })} /></label>
       <div className="form-two-col">
         <label className="field-label">Тайм-аут, секунд<input type="number" min="1" max="180" value={config.timeout} onChange={(e) => setConfig({ ...config, timeout: Number(e.target.value) })} /></label>
-        <label className="field-label">Порог совпадения базы знаний<input type="number" min="0" max="1" step="0.05" value={config.confidence_threshold} onChange={(e) => setConfig({ ...config, confidence_threshold: Number(e.target.value) })} /></label>
+        
       </div>
       <div className="form-footer">
         <span>Ожидается POST /v1/chat/completions. Сначала сохраните параметры, затем проверьте соединение.</span>
@@ -747,7 +736,7 @@ function App() {
         {loading && <div className="loading-line" />}
         {view === "dashboard" && <Dashboard summary={summary} tickets={tickets} onOpen={openTicket} onCreate={() => setView("new-ticket")} />}
         {view === "tickets" && <TicketList tickets={tickets} onOpen={openTicket} />}
-        {view === "new-ticket" && <NewTicket categories={categories} onCancel={() => setView("dashboard")} onSubmit={createTicket} />}
+        {view === "new-ticket" && <NewTicket onCancel={() => setView("dashboard")} onSubmit={createTicket} />}
         {view === "ticket-detail" && detail && <TicketDetailView ticket={detail} currentUser={user} onBack={() => setView("tickets")} onRefresh={reloadDetail} onStatus={updateStatus} onFeedback={sendFeedback} onSend={sendMessage} />}
         {view === "ticket-detail" && !detail && <EmptyState title="Заявка загружается" text="Обновите страницу, если карточка не открылась." />}
         {view === "knowledge" && <KnowledgePage canEdit={canEditKnowledge} canPublish={roles.has("admin")} currentUserId={user.id} />}
