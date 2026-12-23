@@ -108,7 +108,6 @@ class LLMConfigBody(BaseModel):
     api_key: str = ""
     timeout: int = Field(default=20, ge=1, le=180)
     enabled: bool = False
-    confidence_threshold: float = Field(default=0.75, ge=0, le=1)
 
 
 class SLABody(BaseModel):
@@ -361,9 +360,6 @@ async def create_ticket(
     background_tasks: BackgroundTasks,
     subject: str = Form(...),
     description: str = Form(...),
-    category_id: str = Form(...),
-    priority: str = Form("P3"),
-    requested_deadline: str = Form(...),
     files: list[UploadFile] = File(default=[]),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
@@ -372,19 +368,6 @@ async def create_ticket(
     subject, description = subject.strip(), description.strip()
     if not subject or len(subject) > 200 or not description:
         raise HTTPException(422, "Укажите тему (до 200 символов) и описание проблемы")
-    if priority not in PRIORITY_LABELS:
-        raise HTTPException(422, "Неизвестный приоритет")
-    category = db.query(Category).filter(Category.id == category_id, Category.is_active.is_(True)).first()
-    if not category:
-        raise HTTPException(422, "Выберите действующую категорию")
-    if not requested_deadline:
-        raise HTTPException(422, "Укажите желаемый срок исполнения")
-    try:
-        desired = datetime.fromisoformat(requested_deadline.replace("Z", "+00:00"))
-        if desired.tzinfo is None:
-            desired = desired.replace(tzinfo=timezone.utc)
-    except ValueError:
-        raise HTTPException(422, "Некорректный желаемый срок исполнения")
     if len(files) > MAX_FILES:
         raise HTTPException(413, "Можно прикрепить не более пяти файлов")
     if idempotency_key:
@@ -393,26 +376,44 @@ async def create_ticket(
             if existing.requester_id != user.id:
                 raise HTTPException(409, "Ключ идемпотентности уже использован")
             return ticket_summary(existing)
-    response_minutes, resolution_minutes = sla_minutes(db, priority)
+
+    # These are temporary defaults only. AI triage replaces category and priority
+    # and calculates final SLA deadlines before answering or routing the ticket.
+    default_category = db.query(Category).filter(
+        Category.code == "OTHER",
+        Category.is_active.is_(True),
+    ).first()
+    if not default_category:
+        default_category = db.query(Category).filter(
+            Category.is_active.is_(True)
+        ).order_by(Category.code).first()
+    if not default_category:
+        raise HTTPException(503, "Нет активных категорий для регистрации заявки")
+
     now = utcnow()
+    response_minutes, resolution_minutes = sla_minutes(db, "P3")
     ticket_id = str(uuid4())
     ticket = Ticket(
         id=ticket_id,
         number="ST-%s-%s" % (now.strftime("%y%m%d"), uuid4().hex[:6].upper()),
         subject=subject,
         description=description,
-        category_id=category.id,
-        priority=priority,
+        category_id=default_category.id,
+        priority="P3",
         status="NEW",
         requester_id=user.id,
-        requested_deadline=desired,
+        requested_deadline=None,
         first_response_deadline=add_business_minutes(now, response_minutes),
         resolution_deadline=add_business_minutes(now, resolution_minutes),
         idempotency_key=idempotency_key[:128] if idempotency_key else None,
     )
     db.add(ticket)
     db.flush()
-    add_message(db, ticket, "Заявка зарегистрирована. Выполняется первичная обработка.", user.id, "SYSTEM")
+    add_message(
+        db, ticket,
+        "Заявка зарегистрирована. AI определяет категорию, приоритет и сроки, затем проверит базу знаний.",
+        user.id, "SYSTEM"
+    )
     saved_paths = []
     try:
         for upload in files:
@@ -431,7 +432,7 @@ async def create_ticket(
                 content_type=upload.content_type or "application/octet-stream",
                 size=len(data), sha256=hashlib.sha256(data).hexdigest(),
             ))
-        audit(db, "TICKET_CREATED", user.id, ticket.id, {"priority": priority, "category": category.code})
+        audit(db, "TICKET_CREATED", user.id, ticket.id, {"triage": "pending"})
         db.commit()
     except Exception:
         db.rollback()
@@ -441,6 +442,7 @@ async def create_ticket(
     background_tasks.add_task(process_ticket, ticket.id)
     db.refresh(ticket)
     return ticket_summary(ticket)
+
 
 
 @app.get("/api/tickets/{ticket_id}")
@@ -831,7 +833,7 @@ def get_admin_config(db: Session = Depends(get_db), user: User = Depends(require
     cfg = config_values(db)
     return {
         "base_url": cfg["base_url"], "model": cfg["model"], "timeout": cfg["timeout"],
-        "enabled": cfg["enabled"], "confidence_threshold": cfg["confidence_threshold"],
+        "enabled": cfg["enabled"],
         "api_key_configured": bool(cfg["api_key"]),
     }
 
@@ -843,7 +845,6 @@ def update_admin_config(body: LLMConfigBody, db: Session = Depends(get_db), user
     values.update({
         "base_url": body.base_url.strip(), "model": body.model.strip(),
         "timeout": body.timeout, "enabled": body.enabled,
-        "confidence_threshold": body.confidence_threshold,
     })
     if body.api_key:
         values["api_key"] = body.api_key
