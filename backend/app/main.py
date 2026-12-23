@@ -83,7 +83,7 @@ class KnowledgeBody(BaseModel):
     problem: str = Field(min_length=3)
     resolution: str = Field(min_length=3)
     keywords: str = ""
-    steps: list[str] = []
+    steps: list[str] = Field(default_factory=list)
     status: str = "DRAFT"
 
 
@@ -189,7 +189,7 @@ def ticket_payload(ticket: Ticket) -> dict:
         "messages": [
             {
                 "id": m.id, "author_type": m.author_type,
-                "author": m.author.name if m.author else ("Кейд / AI" if m.author_type == "LLM" else "Система"),
+                "author": m.author.name if m.author else ("AI-ассистент" if m.author_type == "LLM" else "Система"),
                 "content": m.content, "created_at": m.created_at.isoformat(),
             } for m in ticket.messages
         ],
@@ -390,6 +390,8 @@ async def create_ticket(
     if idempotency_key:
         existing = db.query(Ticket).filter(Ticket.idempotency_key == idempotency_key).first()
         if existing:
+            if existing.requester_id != user.id:
+                raise HTTPException(409, "Ключ идемпотентности уже использован")
             return ticket_summary(existing)
     response_minutes, resolution_minutes = sla_minutes(db, priority)
     now = utcnow()
@@ -457,8 +459,16 @@ def change_ticket_status(
     target = body.status
     if target not in ALLOWED_TRANSITIONS.get(ticket.status, set()):
         raise HTTPException(409, "Недопустимый переход статуса: %s → %s" % (STATUS_LABELS.get(ticket.status, ticket.status), STATUS_LABELS.get(target, target)))
-    if target in {"IN_PROGRESS", "WAITING", "RESOLVED"} and not (is_manager(user) or ticket.assignee_id == user.id or "specialist" in role_codes(user)):
+    roles = role_codes(user)
+    can_operate = (
+        is_manager(user)
+        or ticket.assignee_id == user.id
+        or ("specialist" in roles and ticket.assignee_id is None)
+    )
+    if target in {"IN_PROGRESS", "WAITING", "RESOLVED"} and not can_operate:
         raise HTTPException(403, "Изменять статус может назначенный специалист")
+    if target == "IN_PROGRESS" and ticket.assignee_id not in {None, user.id} and not is_manager(user):
+        raise HTTPException(403, "Заявка уже назначена другому специалисту")
     now = utcnow()
     if target == "IN_PROGRESS":
         if ticket.assignee_id is None:
@@ -468,6 +478,9 @@ def change_ticket_status(
         for period in ticket.waiting_periods:
             if period.ended_at is None:
                 period.ended_at = now
+                paused_minutes = business_minutes_between(period.started_at, now)
+                if ticket.resolution_deadline and paused_minutes:
+                    ticket.resolution_deadline = add_business_minutes(ticket.resolution_deadline, paused_minutes)
         ticket.waiting_reason, ticket.waiting_until = None, None
     elif target == "WAITING":
         if not body.reason or not body.reason.strip():
@@ -492,7 +505,9 @@ def change_ticket_status(
     ticket.version += 1
     audit(db, "STATUS_CHANGED", user.id, ticket.id, {"status": target})
     if target == "IN_PROGRESS":
-        notify(db, ticket.requester_id, "Заявка принята", "Заявка %s взята в работу." % ticket.number, ticket.id)
+        notify(db, ticket.requester_id, "Заявка принята", "Заявка %s взята в работу или возобновлена." % ticket.number, ticket.id)
+    elif target == "WAITING":
+        notify(db, ticket.requester_id, "Заявка ожидает", "По заявке %s требуется ожидание: %s." % (ticket.number, ticket.waiting_reason), ticket.id)
     db.commit()
     db.refresh(ticket)
     return ticket_payload(require_ticket(db, ticket.id, user))
@@ -539,19 +554,34 @@ def add_ticket_message(
     user: User = Depends(get_current_user),
 ):
     ticket = require_ticket(db, ticket_id, user)
+    if ticket.status == "CLOSED":
+        raise HTTPException(409, "Нельзя добавлять сообщения в закрытую заявку")
     author_type = "IT_SPECIALIST" if "specialist" in role_codes(user) or is_manager(user) else "USER"
     add_message(db, ticket, body.content.strip(), user.id, author_type)
-    if ticket.status == "WAITING" and ticket.waiting_reason == "Ожидается уточнение от заявителя" and ticket.requester_id == user.id:
-        for question in ticket.questions:
-            if question.answer is None:
-                question.answer = body.content.strip()
-                question.answered_at = utcnow()
+    if ticket.status == "WAITING" and ticket.requester_id == user.id:
+        was_ai_clarification = ticket.waiting_reason == "Ожидается уточнение от заявителя"
+        if was_ai_clarification:
+            for question in ticket.questions:
+                if question.answer is None:
+                    question.answer = body.content.strip()
+                    question.answered_at = utcnow()
+        now = utcnow()
         for period in ticket.waiting_periods:
             if period.ended_at is None:
-                period.ended_at = utcnow()
-        ticket.status, ticket.is_incomplete = "NEW", False
+                period.ended_at = now
+                paused_minutes = business_minutes_between(period.started_at, now)
+                if ticket.resolution_deadline and paused_minutes:
+                    ticket.resolution_deadline = add_business_minutes(ticket.resolution_deadline, paused_minutes)
+        ticket.status, ticket.is_incomplete = "IN_PROGRESS", False
         ticket.waiting_reason, ticket.waiting_until = None, None
-        background_tasks.add_task(process_ticket, ticket.id)
+        if was_ai_clarification:
+            background_tasks.add_task(process_ticket, ticket.id)
+        elif ticket.assignee_id:
+            notify(db, ticket.assignee_id, "Новое сообщение", "По заявке %s поступила информация; работа возобновлена." % ticket.number, ticket.id)
+        else:
+            assignee = choose_assignee(db, ticket.category_id)
+            ticket.assignee_id = assignee.id if assignee else None
+            notify(db, ticket.assignee_id, "Заявка возобновлена", "Заявка %s требует продолжения работы." % ticket.number, ticket.id)
     elif ticket.assignee_id and ticket.assignee_id != user.id:
         notify(db, ticket.assignee_id, "Новое сообщение", "По заявке %s появилось новое сообщение." % ticket.number, ticket.id)
     ticket.version += 1
@@ -566,6 +596,8 @@ def download_attachment(attachment_id: str, db: Session = Depends(get_db), user:
     if not attachment:
         raise HTTPException(404, "Файл не найден")
     ticket = db.query(Ticket).filter(Ticket.id == attachment.ticket_id).first()
+    if not ticket:
+        raise HTTPException(404, "Заявка для вложения не найдена")
     if not can_access_ticket(user, ticket):
         raise HTTPException(403, "Нет доступа к файлу")
     path = UPLOAD_DIR / attachment.stored_name
@@ -777,6 +809,17 @@ def update_user(user_id: str, body: UserUpdateBody, db: Session = Depends(get_db
         roles = db.query(Role).filter(Role.code.in_(body.roles)).all()
         if len(roles) != len(set(body.roles)):
             raise HTTPException(422, "Указана неизвестная роль")
+        requested_codes = set(body.roles)
+        current_codes = role_codes(target)
+        if target.id == user.id and "admin" in current_codes and "admin" not in requested_codes:
+            raise HTTPException(422, "Нельзя снять роль администратора со своей учетной записи")
+        if "admin" in current_codes and "admin" not in requested_codes:
+            active_admins = [
+                person for person in db.query(User).options(selectinload(User.roles)).filter(User.is_active.is_(True)).all()
+                if "admin" in role_codes(person) and person.id != target.id
+            ]
+            if not active_admins:
+                raise HTTPException(409, "Нельзя удалить последнюю активную учетную запись администратора")
         target.roles = roles
     audit(db, "USER_UPDATED", user.id, None, {"user_id": target.id})
     db.commit()

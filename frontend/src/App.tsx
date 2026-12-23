@@ -704,7 +704,7 @@ function App() {
   function handleLogin(newToken: string, person: User) { setTokenState(newToken); setUser(person); }
   function logout() { setToken(""); setTokenState(""); setUser(null); setDetail(null); setView("dashboard"); }
   async function createTicket(data: FormData) {
-    const created = await api<TicketItem>("/tickets", { method: "POST", body: data, headers: { "Idempotency-Key": crypto.randomUUID() } });
+    const created = await api<TicketItem>("/tickets", { method: "POST", body: data, headers: { "Idempotency-Key": Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) } });
     await refreshAll(); await openTicket(created.id);
   }
   async function updateStatus(body: any) { await api("/tickets/" + selectedId + "/status", { method: "PATCH", body: jsonBody(body) }); await reloadDetail(); }

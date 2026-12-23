@@ -226,7 +226,7 @@ def process_ticket(ticket_id: str) -> None:
     db = SessionLocal()
     try:
         ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-        if not ticket or ticket.status != "NEW":
+        if not ticket or ticket.status not in {"NEW", "IN_PROGRESS"}:
             return
         category = db.query(Category).filter(Category.id == ticket.category_id).first()
         matches = knowledge_matches(db, ticket)
@@ -245,7 +245,12 @@ def process_ticket(ticket_id: str) -> None:
             ticket.status, ticket.resolution, ticket.resolved_at = "RESOLVED", answer, utcnow()
             ticket.accepted_at = ticket.accepted_at or ticket.resolved_at
             ticket.knowledge_entry_id = entry.id
-            ticket.resolution_minutes = business_minutes_between(ticket.created_at, ticket.resolved_at)
+            elapsed = business_minutes_between(ticket.created_at, ticket.resolved_at)
+            waiting = sum(
+                business_minutes_between(period.started_at, period.ended_at or ticket.resolved_at)
+                for period in ticket.waiting_periods
+            )
+            ticket.resolution_minutes = max(0, elapsed - waiting)
             entry.usage_count += 1
             add_message(db, ticket, "Найдено решение в базе знаний (совпадение %.0f%%):\\n\\n%s" % (score * 100, answer), None, "LLM")
             notify(db, ticket.requester_id, "Найдено решение", "Заявка %s получила автоматическое решение. Подтвердите его или верните заявку." % ticket.number, ticket.id)
