@@ -17,6 +17,12 @@ def test_add_minutes_rolls_to_next_workday():
     assert add_business_minutes(start, 120) == at_local(2026, 12, 22, 10)
 
 
+def test_add_minutes_preserves_seconds_when_crossing_workday_end():
+    start = datetime(2026, 12, 21, 17, 17, 20, 269000, tzinfo=WORK_TZ).astimezone(timezone.utc)
+    expected = datetime(2026, 12, 22, 17, 17, 20, 269000, tzinfo=WORK_TZ).astimezone(timezone.utc)
+    assert add_business_minutes(start, 540) == expected
+
+
 def test_add_minutes_skips_weekend():
     start = at_local(2026, 12, 25, 17)
     assert add_business_minutes(start, 120) == at_local(2026, 12, 28, 10)
