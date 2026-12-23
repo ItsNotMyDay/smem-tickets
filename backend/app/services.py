@@ -193,7 +193,13 @@ def call_local_llm(config: dict, ticket: Ticket, category: Category,
     try:
         result = json.loads(str(content).strip())
         if isinstance(result, dict):
-            result["questions"] = [str(q)[:1000] for q in result.get("questions", [])[:3]]
+            raw_questions = result.get("questions", [])
+            if not isinstance(raw_questions, list):
+                raw_questions = []
+            result["questions"] = [
+                str(q).strip()[:1000] for q in raw_questions[:3]
+                if isinstance(q, str) and q.strip()
+            ]
             return result
     except (json.JSONDecodeError, TypeError, AttributeError):
         return {"category_code": category.code, "answer": "", "questions": []}
@@ -237,6 +243,7 @@ def process_ticket(ticket_id: str) -> None:
             entry, score = top_match
             answer = (llm_result or {}).get("answer") or entry.resolution
             ticket.status, ticket.resolution, ticket.resolved_at = "RESOLVED", answer, utcnow()
+            ticket.accepted_at = ticket.accepted_at or ticket.resolved_at
             ticket.knowledge_entry_id = entry.id
             ticket.resolution_minutes = business_minutes_between(ticket.created_at, ticket.resolved_at)
             entry.usage_count += 1
@@ -246,7 +253,10 @@ def process_ticket(ticket_id: str) -> None:
             db.commit()
             return
         questions = (llm_result or {}).get("questions", [])
+        already_asked = db.query(ClarifyingQuestion).filter(ClarifyingQuestion.ticket_id == ticket.id).count()
+        questions = questions[:max(0, 3 - already_asked)] if isinstance(questions, list) else []
         if questions:
+            ticket.accepted_at = ticket.accepted_at or utcnow()
             ticket.status, ticket.is_incomplete = "WAITING", True
             ticket.waiting_reason = "Ожидается уточнение от заявителя"
             ticket.waiting_until = add_business_minutes(utcnow(), 540)
@@ -287,6 +297,30 @@ def run_scheduler() -> None:
             if any(r.code in {"coordinator", "admin"} for r in u.roles)
         ]
         for ticket in tickets:
+            if (
+                ticket.status == "WAITING"
+                and ticket.waiting_reason == "Ожидается уточнение от заявителя"
+                and ticket.waiting_until
+                and aware_utc(now) >= aware_utc(ticket.waiting_until)
+            ):
+                # The clarification window expired. Hand the request to a human
+                # without inventing an undocumented status transition.
+                for period in ticket.waiting_periods:
+                    if period.ended_at is None:
+                        period.ended_at = now
+                        paused_minutes = business_minutes_between(period.started_at, now)
+                        if ticket.resolution_deadline and paused_minutes:
+                            ticket.resolution_deadline = add_business_minutes(ticket.resolution_deadline, paused_minutes)
+                ticket.is_incomplete = False
+                ticket.waiting_reason = "Срок уточнения истёк; требуется обработка специалистом"
+                ticket.waiting_until = None
+                assignee = choose_assignee(db, ticket.category_id)
+                ticket.assignee_id = assignee.id if assignee else None
+                add_message(db, ticket, "Срок ожидания уточнений истёк. Заявка передана в очередь ИТ-специалистов.", None, "SYSTEM")
+                notify(db, ticket.requester_id, "Заявка передана специалисту", "По заявке %s истек срок уточнения; она передана в ИТ-отдел." % ticket.number, ticket.id)
+                notify(db, ticket.assignee_id, "Требуется обработка заявки", "Заявка %s ожидает действий специалиста." % ticket.number, ticket.id)
+                audit(db, "CLARIFICATION_TIMEOUT", None, ticket.id, {"assignee_id": ticket.assignee_id})
+
             if ticket.status == "RESOLVED" and ticket.resolved_at:
                 if business_minutes_between(ticket.resolved_at, now) >= 1620:
                     ticket.status, ticket.closed_at = "CLOSED", now
@@ -295,7 +329,7 @@ def run_scheduler() -> None:
                     notify(db, ticket.requester_id, "Заявка закрыта", "Заявка %s автоматически закрыта по истечении срока подтверждения." % ticket.number, ticket.id)
                     audit(db, "AUTO_CLOSED", None, ticket.id, {})
             response_overdue = ticket.accepted_at is None and ticket.first_response_deadline and aware_utc(now) > aware_utc(ticket.first_response_deadline)
-            resolution_overdue = ticket.status not in {"RESOLVED", "CLOSED"} and ticket.resolution_deadline and aware_utc(now) > aware_utc(ticket.resolution_deadline)
+            resolution_overdue = ticket.status not in {"WAITING", "RESOLVED", "CLOSED"} and ticket.resolution_deadline and aware_utc(now) > aware_utc(ticket.resolution_deadline)
             if (response_overdue or resolution_overdue) and ticket.sla_escalated_at is None:
                 ticket.sla_escalated_at = now
                 reason = "нарушен срок первой реакции" if response_overdue else "нарушен срок решения"

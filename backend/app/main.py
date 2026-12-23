@@ -598,6 +598,7 @@ def list_knowledge(
             "id": e.id, "title": e.title, "category": {"id": e.category.id, "name": e.category.name},
             "problem": e.problem, "resolution": e.resolution, "keywords": e.keywords,
             "status": e.status, "usage_count": e.usage_count, "author": e.author.name,
+            "created_by": e.created_by,
             "steps": [s.content for s in e.steps], "updated_at": e.updated_at.isoformat(),
         } for e in entries
     ]
@@ -856,6 +857,25 @@ def update_sla(priority: str, body: SLABody, db: Session = Depends(get_db), user
     audit(db, "SLA_UPDATED", user.id, None, {"priority": priority})
     db.commit()
     return {"priority": priority, "response_minutes": rule.response_minutes, "resolution_minutes": rule.resolution_minutes}
+
+
+@app.get("/api/admin/competencies")
+def list_competencies(db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
+    rows = db.query(Competency, User, Category).join(
+        User, Competency.user_id == User.id
+    ).join(
+        Category, Competency.category_id == Category.id
+    ).order_by(User.name, Category.name).all()
+    return [
+        {
+            "user_id": competency.user_id,
+            "user_name": person.name,
+            "category_id": competency.category_id,
+            "category_name": category.name,
+            "score": competency.score,
+        }
+        for competency, person, category in rows
+    ]
 
 
 @app.post("/api/admin/competencies")

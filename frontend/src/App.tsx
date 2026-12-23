@@ -293,50 +293,174 @@ function InfoLine({ label, value }: { label: string; value?: string }) {
   return <div className="info-line"><span>{label}</span><b>{value || "—"}</b></div>;
 }
 
-function KnowledgePage({ canEdit }: { canEdit: boolean }) {
-  const [entries, setEntries] = useState<any[]>([]); const [query, setQuery] = useState("");
-  const [formOpen, setFormOpen] = useState(false); const [categories, setCategories] = useState<Category[]>([]);
+function KnowledgePage({ canEdit, canPublish, currentUserId }: {
+  canEdit: boolean; canPublish: boolean; currentUserId: string;
+}) {
+  const [entries, setEntries] = useState<any[]>([]);
+  const [query, setQuery] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [editingId, setEditingId] = useState("");
   const [form, setForm] = useState({ title: "", category_id: "", problem: "", resolution: "", keywords: "", steps: "" });
-  const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
   async function load() {
     const [data, cats] = await Promise.all([api<any[]>("/knowledge"), api<Category[]>("/catalog/categories")]);
-    setEntries(data); setCategories(cats);
+    setEntries(data);
+    setCategories(cats);
     if (!form.category_id && cats[0]) setForm((v) => ({ ...v, category_id: cats[0].id }));
   }
+
   useEffect(() => { load().catch((e) => setError(e.message)); }, []);
-  const filtered = entries.filter((entry) => (entry.title + " " + entry.problem + " " + entry.keywords).toLowerCase().includes(query.toLowerCase()));
-  async function save(status: string) {
-    setBusy(true); setError("");
-    try {
-      await api("/knowledge", { method: "POST", body: jsonBody({ ...form, status, steps: form.steps.split("\n").map((s) => s.trim()).filter(Boolean) }) });
-      setFormOpen(false); setForm({ title: "", category_id: categories[0]?.id || "", problem: "", resolution: "", keywords: "", steps: "" }); await load();
-    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось сохранить статью"); }
-    finally { setBusy(false); }
+
+  const filtered = entries.filter((entry) =>
+    (entry.title + " " + entry.problem + " " + entry.keywords).toLowerCase().includes(query.toLowerCase())
+  );
+
+  function resetForm() {
+    setEditingId("");
+    setForm({ title: "", category_id: categories[0]?.id || "", problem: "", resolution: "", keywords: "", steps: "" });
+    setFormOpen(false);
   }
+
+  function editEntry(entry: any) {
+    setEditingId(entry.id);
+    setForm({
+      title: entry.title,
+      category_id: entry.category.id,
+      problem: entry.problem,
+      resolution: entry.resolution,
+      keywords: entry.keywords || "",
+      steps: (entry.steps || []).join("\n")
+    });
+    setFormOpen(true);
+    setError("");
+  }
+
+  async function save(status: string) {
+    setBusy(true);
+    setError("");
+    const payload = {
+      ...form,
+      status,
+      steps: form.steps.split("\n").map((s) => s.trim()).filter(Boolean)
+    };
+    try {
+      await api(editingId ? "/knowledge/" + editingId : "/knowledge", {
+        method: editingId ? "PUT" : "POST",
+        body: jsonBody(payload)
+      });
+      resetForm();
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось сохранить статью");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function publishEntry(entry: any) {
+    setBusy(true);
+    setError("");
+    try {
+      await api("/knowledge/" + entry.id, {
+        method: "PUT",
+        body: jsonBody({
+          title: entry.title,
+          category_id: entry.category.id,
+          problem: entry.problem,
+          resolution: entry.resolution,
+          keywords: entry.keywords || "",
+          steps: entry.steps || [],
+          status: "PUBLISHED"
+        })
+      });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось опубликовать статью");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteEntry(entry: any) {
+    if (!window.confirm("Удалить статью «" + entry.title + "»?")) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("/knowledge/" + entry.id, { method: "DELETE" });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось удалить статью");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <div className="page-stack">
-    <div className="page-heading"><div><span className="eyebrow muted">Центр решений</span><h1>База знаний</h1><p>Проверенные инструкции по типовым обращениям.</p></div>{canEdit && <button className="button primary" onClick={() => setFormOpen(!formOpen)}><Plus size={16} /> Новая статья</button>}</div>
+    <div className="page-heading">
+      <div><span className="eyebrow muted">Центр решений</span><h1>База знаний</h1><p>Проверенные инструкции по типовым обращениям.</p></div>
+      {canEdit && <button className="button primary" onClick={() => { resetForm(); setFormOpen(true); }}><Plus size={16} /> Новая статья</button>}
+    </div>
+
     {formOpen && <section className="surface-card form-card knowledge-form">
-      <div className="section-heading"><h2>Новая запись</h2><button className="icon-button" onClick={() => setFormOpen(false)}><X size={17} /></button></div>
+      <div className="section-heading">
+        <h2>{editingId ? "Редактирование статьи" : "Новая запись"}</h2>
+        <button className="icon-button" onClick={resetForm}><X size={17} /></button>
+      </div>
       <label className="field-label">Заголовок<input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
-      <label className="field-label">Категория<select value={form.category_id} onChange={(e) => setForm({ ...form, category_id: e.target.value })}>{categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+      <label className="field-label">Категория<select value={form.category_id} onChange={(e) => setForm({ ...form, category_id: e.target.value })}>{categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label className="field-label">Описание проблемы<textarea rows={3} value={form.problem} onChange={(e) => setForm({ ...form, problem: e.target.value })} /></label>
       <label className="field-label">Пошаговое решение<textarea rows={4} value={form.steps} onChange={(e) => setForm({ ...form, steps: e.target.value })} placeholder="Каждый шаг с новой строки" /></label>
       <label className="field-label">Итоговое решение для ассистента<textarea rows={3} value={form.resolution} onChange={(e) => setForm({ ...form, resolution: e.target.value })} /></label>
       <label className="field-label">Ключевые слова<input value={form.keywords} onChange={(e) => setForm({ ...form, keywords: e.target.value })} placeholder="принтер, драйвер, печать" /></label>
       {error && <div className="error-box"><AlertCircle size={15} />{error}</div>}
-      <div className="form-footer"><span>Новая запись сохраняется как черновик.</span><div><button className="button secondary" onClick={() => save("DRAFT")} disabled={busy}>Сохранить черновик</button></div></div>
+      <div className="form-footer">
+        <span>{canPublish ? "Администратор может сразу опубликовать запись." : "Новая запись сохраняется как черновик."}</span>
+        <div>
+          <button className="button secondary" onClick={() => save("DRAFT")} disabled={busy}>Сохранить черновик</button>
+          {canPublish && <button className="button primary" onClick={() => save("PUBLISHED")} disabled={busy}>Опубликовать</button>}
+        </div>
+      </div>
     </section>}
-    <section className="surface-card knowledge-card"><div className="filter-toolbar"><div className="search-field"><Search size={16} /><input placeholder="Поиск по базе знаний" value={query} onChange={(e) => setQuery(e.target.value)} /></div><span className="count-chip">{filtered.length} материалов</span></div>
-      {filtered.length ? <div className="knowledge-grid">{filtered.map((entry) => <article className="knowledge-item" key={entry.id}>
-        <div className="knowledge-item-top"><span className="knowledge-category">{entry.category.name}</span><span className={"publish-state " + entry.status.toLowerCase()}>{entry.status === "PUBLISHED" ? "Опубликовано" : "Черновик"}</span></div>
-        <h3>{entry.title}</h3><p>{entry.problem}</p>
-        <details><summary>Посмотреть решение <ChevronDown size={14} /></summary><div className="knowledge-resolution">{entry.steps?.length > 0 && <ol>{entry.steps.map((step: string, i: number) => <li key={i}>{step}</li>)}</ol>}<p>{entry.resolution}</p></div></details>
-        <div className="knowledge-meta"><span><Activity size={13} /> Использовано {entry.usage_count} раз</span><span>{formatDate(entry.updated_at)}</span></div>
-      </article>)}</div> : <EmptyState title="Материалы не найдены" text="Попробуйте изменить поисковый запрос." />}
+
+    <section className="surface-card knowledge-card">
+      <div className="filter-toolbar">
+        <div className="search-field"><Search size={16} /><input placeholder="Поиск по базе знаний" value={query} onChange={(e) => setQuery(e.target.value)} /></div>
+        <span className="count-chip">{filtered.length} материалов</span>
+      </div>
+      {error && !formOpen && <div className="error-box"><AlertCircle size={15} />{error}</div>}
+      {filtered.length ? <div className="knowledge-grid">{filtered.map((entry) => {
+        const canEditEntry = canPublish || (entry.created_by === currentUserId && entry.status === "DRAFT");
+        return <article className="knowledge-item" key={entry.id}>
+          <div className="knowledge-item-top">
+            <span className="knowledge-category">{entry.category.name}</span>
+            <span className={"publish-state " + entry.status.toLowerCase()}>{entry.status === "PUBLISHED" ? "Опубликовано" : "Черновик"}</span>
+          </div>
+          <h3>{entry.title}</h3>
+          <p>{entry.problem}</p>
+          <details>
+            <summary>Посмотреть решение <ChevronDown size={14} /></summary>
+            <div className="knowledge-resolution">
+              {entry.steps?.length > 0 && <ol>{entry.steps.map((step: string, index: number) => <li key={index}>{step}</li>)}</ol>}
+              <p>{entry.resolution}</p>
+            </div>
+          </details>
+          <div className="knowledge-meta">
+            <span><Activity size={13} /> Использовано {entry.usage_count} раз</span>
+            <span>{formatDate(entry.updated_at)}</span>
+          </div>
+          {(canEditEntry || (canPublish && entry.status === "DRAFT")) && <div className="knowledge-actions">
+            {canEditEntry && <button className="text-button" onClick={() => editEntry(entry)}>Редактировать</button>}
+            {canPublish && entry.status === "DRAFT" && <button className="text-button" disabled={busy} onClick={() => publishEntry(entry)}>Опубликовать</button>}
+            {canPublish && <button className="text-button danger-text" disabled={busy} onClick={() => deleteEntry(entry)}>Удалить</button>}
+          </div>}
+        </article>;
+      })}</div> : <EmptyState title="Материалы не найдены" text="Попробуйте изменить поисковый запрос." />}
     </section>
   </div>;
 }
-
 function ReportsPage({ summary }: { summary: Summary | null }) {
   const entries = Object.entries(summary?.by_category || {}).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...entries.map(([, value]) => value));
@@ -366,43 +490,161 @@ function ReportsPage({ summary }: { summary: Summary | null }) {
 function AdminPage() {
   const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 20, enabled: false, confidence_threshold: 0.75 });
   const [users, setUsers] = useState<User[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [sla, setSla] = useState<any[]>([]);
+  const [competencies, setCompetencies] = useState<any[]>([]);
+  const [competency, setCompetency] = useState({ user_id: "", category_id: "", score: 1 });
   const [newUser, setNewUser] = useState({ name: "", email: "", password: "", roles: "employee" });
-  const [notice, setNotice] = useState(""); const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
   async function load() {
-    const [cfg, list] = await Promise.all([api<any>("/admin/config"), api<User[]>("/admin/users")]);
-    setConfig({ ...cfg, api_key: "" }); setUsers(list);
+    const [cfg, list, rules, cats, matrix] = await Promise.all([
+      api<any>("/admin/config"),
+      api<User[]>("/admin/users"),
+      api<any[]>("/admin/sla"),
+      api<Category[]>("/catalog/categories"),
+      api<any[]>("/admin/competencies")
+    ]);
+    setConfig({ ...cfg, api_key: "" });
+    setUsers(list);
+    setSla(rules);
+    setCategories(cats);
+    setCompetencies(matrix);
+    setCompetency((value) => ({
+      user_id: value.user_id || list.find((person) => person.roles.some((role) => role.code === "specialist"))?.id || "",
+      category_id: value.category_id || cats[0]?.id || "",
+      score: value.score
+    }));
   }
+
   useEffect(() => { load().catch((e) => setError(e.message)); }, []);
+
   async function saveConfig() {
     setBusy(true); setError(""); setNotice("");
-    try { await api("/admin/config", { method: "PUT", body: jsonBody(config) }); setNotice("Параметры AI сохранены."); await load(); }
-    catch (e) { setError(e instanceof Error ? e.message : "Ошибка сохранения"); } finally { setBusy(false); }
+    try {
+      await api("/admin/config", { method: "PUT", body: jsonBody(config) });
+      setNotice("Параметры AI сохранены.");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "Ошибка сохранения"); }
+    finally { setBusy(false); }
   }
+
   async function testConfig() {
     setBusy(true); setError(""); setNotice("");
-    try { const result = await api<any>("/admin/config/test", { method: "POST" }); setNotice(result.message); }
-    catch (e) { setError(e instanceof Error ? e.message : "Ошибка подключения"); } finally { setBusy(false); }
+    try {
+      const result = await api<any>("/admin/config/test", { method: "POST" });
+      setNotice(result.message);
+    } catch (e) { setError(e instanceof Error ? e.message : "Ошибка подключения"); }
+    finally { setBusy(false); }
   }
+
   async function addUser(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError(""); setNotice("");
     try {
-      await api("/admin/users", { method: "POST", body: jsonBody({ name: newUser.name, email: newUser.email, password: newUser.password, roles: [newUser.roles] }) });
-      setNewUser({ name: "", email: "", password: "", roles: "employee" }); setNotice("Пользователь создан."); await load();
-    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось создать пользователя"); } finally { setBusy(false); }
+      await api("/admin/users", {
+        method: "POST",
+        body: jsonBody({ name: newUser.name, email: newUser.email, password: newUser.password, roles: [newUser.roles] })
+      });
+      setNewUser({ name: "", email: "", password: "", roles: "employee" });
+      setNotice("Пользователь создан.");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось создать пользователя"); }
+    finally { setBusy(false); }
   }
+
+  async function updateUser(person: User, body: any) {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api("/admin/users/" + person.id, { method: "PATCH", body: jsonBody(body) });
+      setNotice("Права пользователя обновлены.");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "Ошибка обновления пользователя"); }
+    finally { setBusy(false); }
+  }
+
+  async function saveSla(rule: any) {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api("/admin/sla/" + rule.priority, {
+        method: "PUT",
+        body: jsonBody({ response_minutes: Number(rule.response_minutes), resolution_minutes: Number(rule.resolution_minutes) })
+      });
+      setNotice("Нормативы SLA обновлены.");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось сохранить SLA"); }
+    finally { setBusy(false); }
+  }
+
+  async function saveCompetency(event: React.FormEvent) {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    try {
+      await api("/admin/competencies", {
+        method: "POST",
+        body: jsonBody({ ...competency, score: Number(competency.score) })
+      });
+      setNotice("Компетенция сохранена.");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось сохранить компетенцию"); }
+    finally { setBusy(false); }
+  }
+
+  const specialists = users.filter((person) => person.roles.some((role) => role.code === "specialist"));
+
   return <div className="page-stack">
-    <div className="page-heading"><div><span className="eyebrow muted">Управление системой</span><h1>Администрирование</h1><p>Учетные записи и подключение локального интеллектуального сервиса.</p></div></div>
-    {notice && <div className="success-box"><Check size={16} />{notice}</div>}{error && <div className="error-box"><AlertCircle size={16} />{error}</div>}
+    <div className="page-heading"><div><span className="eyebrow muted">Управление системой</span><h1>Администрирование</h1><p>Учетные записи, SLA, матрица компетенций и локальный интеллектуальный сервис.</p></div></div>
+    {notice && <div className="success-box"><Check size={16} />{notice}</div>}
+    {error && <div className="error-box"><AlertCircle size={16} />{error}</div>}
+
     <section className="surface-card form-card">
-      <div className="section-heading"><div><span className="eyebrow muted">OpenAI-compatible endpoint</span><h2><Sparkles size={19} /> Локальная языковая модель</h2></div><span className={"publish-state " + (config.enabled ? "published" : "draft")}>{config.enabled ? "Включена" : "Отключена"}</span></div>
+      <div className="section-heading">
+        <div><span className="eyebrow muted">OpenAI-compatible endpoint</span><h2><Sparkles size={19} /> Локальная языковая модель</h2></div>
+        <span className={"publish-state " + (config.enabled ? "published" : "draft")}>{config.enabled ? "Включена" : "Отключена"}</span>
+      </div>
       <div className="notice info"><ShieldCheck size={16} /><span>Запросы отправляются на указанный внутренний адрес. Подключение к внешнему интернету не требуется.</span></div>
-      <label className="toggle-line"><span><b>Использовать AI-первую линию</b><small>При сбое модель отключается для заявки, а обращение направляется специалисту.</small></span><input type="checkbox" checked={config.enabled} onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} /></label>
+      <label className="toggle-line">
+        <span><b>Использовать AI-первую линию</b><small>При сбое модель отключается для заявки, а обращение направляется специалисту.</small></span>
+        <input type="checkbox" checked={config.enabled} onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} />
+      </label>
       <label className="field-label">Базовый URL API<input placeholder="http://127.0.0.1:3000/v1" value={config.base_url} onChange={(e) => setConfig({ ...config, base_url: e.target.value })} /></label>
       <label className="field-label">Идентификатор модели<input placeholder="gemma-12b" value={config.model} onChange={(e) => setConfig({ ...config, model: e.target.value })} /></label>
       <label className="field-label">API key<input type="password" placeholder={config.api_key_configured ? "Ключ сохранён — введите новый, чтобы заменить" : "Оставьте пустым, если авторизация не нужна"} value={config.api_key} onChange={(e) => setConfig({ ...config, api_key: e.target.value })} /></label>
-      <div className="form-two-col"><label className="field-label">Тайм-аут, секунд<input type="number" min="1" max="180" value={config.timeout} onChange={(e) => setConfig({ ...config, timeout: Number(e.target.value) })} /></label><label className="field-label">Порог совпадения базы знаний<input type="number" min="0" max="1" step="0.05" value={config.confidence_threshold} onChange={(e) => setConfig({ ...config, confidence_threshold: Number(e.target.value) })} /></label></div>
-      <div className="form-footer"><span>Ожидается POST /v1/chat/completions.</span><div><button className="button secondary" disabled={busy} onClick={testConfig}>Проверить подключение</button><button className="button primary" disabled={busy} onClick={saveConfig}>Сохранить параметры</button></div></div>
+      <div className="form-two-col">
+        <label className="field-label">Тайм-аут, секунд<input type="number" min="1" max="180" value={config.timeout} onChange={(e) => setConfig({ ...config, timeout: Number(e.target.value) })} /></label>
+        <label className="field-label">Порог совпадения базы знаний<input type="number" min="0" max="1" step="0.05" value={config.confidence_threshold} onChange={(e) => setConfig({ ...config, confidence_threshold: Number(e.target.value) })} /></label>
+      </div>
+      <div className="form-footer">
+        <span>Ожидается POST /v1/chat/completions. Сначала сохраните параметры, затем проверьте соединение.</span>
+        <div><button className="button secondary" disabled={busy} onClick={testConfig}>Проверить подключение</button><button className="button primary" disabled={busy} onClick={saveConfig}>Сохранить параметры</button></div>
+      </div>
     </section>
+
+    <section className="surface-card form-card">
+      <div className="section-heading"><div><span className="eyebrow muted">Нормативы обслуживания</span><h2><Clock3 size={19} /> SLA по приоритетам</h2></div></div>
+      <div className="sla-grid">
+        {sla.map((rule) => <div className="sla-row" key={rule.priority}>
+          <div><PriorityBadge priority={rule.priority} /></div>
+          <label className="field-label">Первая реакция, мин<input type="number" min="1" value={rule.response_minutes} onChange={(e) => setSla((items) => items.map((item) => item.priority === rule.priority ? { ...item, response_minutes: Number(e.target.value) } : item))} /></label>
+          <label className="field-label">Решение, мин<input type="number" min="1" value={rule.resolution_minutes} onChange={(e) => setSla((items) => items.map((item) => item.priority === rule.priority ? { ...item, resolution_minutes: Number(e.target.value) } : item))} /></label>
+          <button className="button secondary" disabled={busy} onClick={() => saveSla(rule)}>Сохранить</button>
+        </div>)}
+      </div>
+      <div className="form-footer"><span>Минуты учитываются только в рабочем календаре.</span></div>
+    </section>
+
+    <section className="surface-card form-card">
+      <div className="section-heading"><div><span className="eyebrow muted">Распределение обращений</span><h2><Gauge size={19} /> Матрица компетенций</h2></div></div>
+      <form className="competency-form" onSubmit={saveCompetency}>
+        <label className="field-label">Специалист<select required value={competency.user_id} onChange={(e) => setCompetency({ ...competency, user_id: e.target.value })}>{specialists.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+        <label className="field-label">Категория<select required value={competency.category_id} onChange={(e) => setCompetency({ ...competency, category_id: e.target.value })}>{categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <label className="field-label">Уровень (0–10)<input type="number" min="0" max="10" step="0.1" value={competency.score} onChange={(e) => setCompetency({ ...competency, score: Number(e.target.value) })} /></label>
+        <button className="button primary" disabled={busy || !competency.user_id || !competency.category_id}>Сохранить</button>
+      </form>
+      {competencies.length > 0 && <div className="competency-list">{competencies.map((item) => <div key={item.user_id + item.category_id}><b>{item.user_name}</b><span>{item.category_name}</span><strong>{item.score.toFixed(1)} / 10</strong></div>)}</div>}
+      {specialists.length === 0 && <p className="muted-cell">Сначала создайте пользователя с ролью «Специалист».</p>}
+    </section>
+
     <section className="surface-card form-card">
       <div className="section-heading"><div><span className="eyebrow muted">Доступ</span><h2><Users size={19} /> Пользователи</h2></div><span className="count-chip">{users.length}</span></div>
       <form className="user-create-form" onSubmit={addUser}>
@@ -412,11 +654,18 @@ function AdminPage() {
         <label className="field-label">Роль<select value={newUser.roles} onChange={(e) => setNewUser({ ...newUser, roles: e.target.value })}><option value="employee">Сотрудник</option><option value="specialist">Специалист</option><option value="coordinator">Руководитель</option><option value="admin">Администратор</option></select></label>
         <button className="button primary" disabled={busy}><Plus size={15} /> Добавить</button>
       </form>
-      <div className="user-list">{users.map((person) => <div className="user-row" key={person.id}><div className="user-avatar">{person.name.slice(0, 1).toUpperCase()}</div><div><b>{person.name}</b><span>{person.email}</span></div><div className="user-roles">{person.roles.map((r) => r.name).join(", ")}</div><span className="user-active"><i /> {person.is_active ? "Активен" : "Отключен"}</span></div>)}</div>
+      <div className="user-list">{users.map((person) => <div className="user-row" key={person.id}>
+        <div className="user-avatar">{person.name.slice(0, 1).toUpperCase()}</div>
+        <div><b>{person.name}</b><span>{person.email}</span></div>
+        <label className="user-role-editor"><span>Роли</span><select multiple size={2} value={person.roles.map((role) => role.code)} onChange={(e) => updateUser(person, { roles: Array.from(e.target.selectedOptions).map((option) => option.value) })}>
+          <option value="employee">Сотрудник</option><option value="specialist">Специалист</option><option value="coordinator">Руководитель</option><option value="admin">Администратор</option>
+        </select></label>
+        <span className={"user-active " + (!person.is_active ? "inactive" : "")}><i /> {person.is_active ? "Активен" : "Отключен"}</span>
+        <button className="button secondary user-toggle" disabled={busy} onClick={() => updateUser(person, { is_active: !person.is_active })}>{person.is_active ? "Отключить" : "Включить"}</button>
+      </div>)}</div>
     </section>
   </div>;
 }
-
 function App() {
   const [token, setTokenState] = useState(localStorage.getItem("smem_token") || "");
   const [user, setUser] = useState<User | null>(null); const [view, setView] = useState("dashboard");
@@ -501,7 +750,7 @@ function App() {
         {view === "new-ticket" && <NewTicket categories={categories} onCancel={() => setView("dashboard")} onSubmit={createTicket} />}
         {view === "ticket-detail" && detail && <TicketDetailView ticket={detail} currentUser={user} onBack={() => setView("tickets")} onRefresh={reloadDetail} onStatus={updateStatus} onFeedback={sendFeedback} onSend={sendMessage} />}
         {view === "ticket-detail" && !detail && <EmptyState title="Заявка загружается" text="Обновите страницу, если карточка не открылась." />}
-        {view === "knowledge" && <KnowledgePage canEdit={canEditKnowledge} />}
+        {view === "knowledge" && <KnowledgePage canEdit={canEditKnowledge} canPublish={roles.has("admin")} currentUserId={user.id} />}
         {view === "reports" && canSeeReports && <ReportsPage summary={summary} />}
         {view === "admin" && roles.has("admin") && <AdminPage />}
       </div>
