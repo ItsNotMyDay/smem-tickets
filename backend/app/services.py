@@ -52,8 +52,10 @@ def next_workday(value: datetime) -> datetime:
 
 def add_business_minutes(start: datetime, minutes: int) -> datetime:
     current = local_dt(start)
-    remaining = max(0, int(minutes))
-    while remaining > 0:
+    # Keep sub-minute precision so a start time such as 17:17:20 does not
+    # leave a zero-whole-minute remainder that can trap the loop forever.
+    remaining_seconds = max(0, int(minutes)) * 60
+    while remaining_seconds > 0:
         if current.weekday() >= 5:
             current = next_workday(current)
         beginning = datetime.combine(current.date(), WORK_START, tzinfo=WORK_TZ)
@@ -63,11 +65,14 @@ def add_business_minutes(start: datetime, minutes: int) -> datetime:
         if current >= ending:
             current = next_workday(current + timedelta(days=1))
             continue
-        available = int((ending - current).total_seconds() // 60)
-        consumed = min(available, remaining)
-        current += timedelta(minutes=consumed)
-        remaining -= consumed
-        if remaining > 0 and current >= ending:
+        available_seconds = (ending - current).total_seconds()
+        if available_seconds <= 0:
+            current = next_workday(current + timedelta(days=1))
+            continue
+        consumed_seconds = min(available_seconds, remaining_seconds)
+        current += timedelta(seconds=consumed_seconds)
+        remaining_seconds -= consumed_seconds
+        if remaining_seconds > 0 and current >= ending:
             current = next_workday(current + timedelta(days=1))
     return current.astimezone(timezone.utc)
 
