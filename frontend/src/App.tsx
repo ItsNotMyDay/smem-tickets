@@ -227,6 +227,9 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
   const specialist = roles.has("specialist") || isManager(currentUser);
   const canWork = specialist && (!ticket.assignee || ticket.assignee.id === currentUser.id || isManager(currentUser));
   const pendingQuestions = (ticket.questions || []).filter((q: any) => !q.answer);
+  const triagePending = ticket.status === "NEW" && ticket.messages?.length === 1
+    && ticket.messages[0]?.author_type === "SYSTEM"
+    && String(ticket.messages[0]?.content || "").includes("AI определяет категорию");
   async function run(action: () => Promise<void>) { setBusy(true); try { await action(); } finally { setBusy(false); } }
   return <div className="page-stack">
     <div className="detail-topline"><button className="back-link" onClick={onBack}><ArrowLeft size={16} /> Все заявки</button><button className="icon-button" title="Обновить" onClick={onRefresh}><Activity size={17} /></button></div>
@@ -237,6 +240,7 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
           <h1>{ticket.subject}</h1>
           <div className="detail-subline"><span>{ticket.category.name}</span><span>Создана {formatDate(ticket.created_at)}</span></div>
           <p className="ticket-description">{ticket.description}</p>
+          {triagePending && <div className="notice info"><Sparkles size={16} /><span>AI анализирует обращение: определяет категорию и приоритет, рассчитывает SLA и проверяет базу знаний. Карточка обновится автоматически.</span></div>}
           {ticket.attachments?.length > 0 && <div className="attachments"><b>Вложения</b>{ticket.attachments.map((file: any) => <button key={file.id} className="attachment-link" onClick={() => downloadFile(file.url, file.name)}><FileText size={15} />{file.name}<Download size={13} /></button>)}</div>}
           {ticket.llm_unavailable && <div className="notice warning"><AlertCircle size={16} /><span>Локальная AI-модель недоступна. Заявка передана специалисту без автоматической обработки.</span></div>}
           {ticket.status === "WAITING" && ticket.waiting_reason && <div className="notice info"><Clock3 size={16} /><span>{ticket.waiting_reason}{ticket.waiting_until ? " · плановый срок " + formatDate(ticket.waiting_until) : ""}</span></div>}
@@ -690,6 +694,28 @@ function App() {
     api<User>("/auth/me").then(setUser).catch(() => { setToken(""); setTokenState(""); setUser(null); });
   }, [token]);
   useEffect(() => { if (user) refreshAll(); }, [user]);
+  useEffect(() => {
+    if (!selectedId || !detail) return;
+    const pending = detail.status === "NEW" && detail.messages?.length === 1
+      && detail.messages[0]?.author_type === "SYSTEM"
+      && String(detail.messages[0]?.content || "").includes("AI определяет категорию");
+    if (!pending) return;
+
+    let attempts = 0;
+    const interval = window.setInterval(async () => {
+      attempts += 1;
+      try {
+        const updated = await api<TicketDetail>("/tickets/" + selectedId);
+        setDetail(updated);
+        const finished = updated.status !== "NEW" || (updated.messages?.length || 0) > 1;
+        if (finished) setTickets(await api<TicketItem[]>("/tickets"));
+      } catch {
+        // Keep polling while the server is processing the ticket.
+      }
+      if (attempts >= 40) window.clearInterval(interval);
+    }, 1500);
+    return () => window.clearInterval(interval);
+  }, [selectedId, detail?.status, detail?.messages?.length]);
   function handleLogin(newToken: string, person: User) { setTokenState(newToken); setUser(person); }
   function logout() { setToken(""); setTokenState(""); setUser(null); setDetail(null); setView("dashboard"); }
   async function createTicket(data: FormData) {
