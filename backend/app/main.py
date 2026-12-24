@@ -106,7 +106,7 @@ class LLMConfigBody(BaseModel):
     base_url: str = ""
     model: str = ""
     api_key: str = ""
-    timeout: int = Field(default=20, ge=1, le=180)
+    timeout: int = Field(default=120, ge=1, le=180)
     enabled: bool = False
 
 
