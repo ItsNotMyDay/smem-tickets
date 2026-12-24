@@ -2,6 +2,7 @@ import json
 import os
 import re
 from datetime import datetime, time as dtime, timedelta, timezone
+from time import perf_counter
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -138,6 +139,7 @@ def config_values(db: Session) -> dict[str, Any]:
             "enabled",
             bool(os.getenv("LLM_BASE_URL") and os.getenv("LLM_MODEL")),
         )),
+        "debug_enabled": os.getenv("LLM_DEBUG", "false").strip().lower() in {"1", "true", "yes", "on"},
     }
 
 
@@ -206,29 +208,50 @@ def search_knowledge_base(
     ]
 
 
-def parse_triage_output(content: Any) -> dict[str, Any] | None:
-    """Parse the model's user-facing JSON decision; reasoning fields are not read."""
+def sanitize_llm_debug_content(content: Any, limit: int = 12000) -> str:
+    """Keep only user-facing output; omit explicitly marked hidden reasoning blocks."""
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    text = str(content or "")
+    text = re.sub(
+        r"<think\\b[^>]*>.*?</think\\s*>",
+        "[скрытый блок рассуждений пропущен]",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return text[:max(0, limit)]
+
+
+def parse_triage_output_detailed(content: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """Parse only the user-facing decision; never read reasoning-specific response fields."""
     if isinstance(content, list):
         content = "".join(
             part.get("text", "") for part in content if isinstance(part, dict)
         )
     text = str(content or "").strip()
-    if text.startswith(chr(96) * 3):
-        lines = text.splitlines()
-        if lines and lines[-1].strip() == chr(96) * 3:
-            lines = lines[:-1]
-        if lines:
-            lines[0] = lines[0][3:].strip()
-        text = "\n".join(lines)
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        result = json.loads(text[start:end + 1])
-    except (json.JSONDecodeError, TypeError):
-        return None
-    if not isinstance(result, dict):
-        return None
+    if not text:
+        return None, "Пустой ответ модели"
+
+    decoder = json.JSONDecoder()
+    result = None
+    parse_error = None
+    for object_start in (index for index, char in enumerate(text) if char == "{"):
+        try:
+            candidate, _ = decoder.raw_decode(text[object_start:])
+        except json.JSONDecodeError as exc:
+            parse_error = exc
+            continue
+        if isinstance(candidate, dict):
+            result = candidate
+            break
+    if result is None:
+        if parse_error:
+            return None, "Не удалось разобрать JSON: %s (позиция %s)" % (
+                parse_error.msg, parse_error.pos
+            )
+        return None, "В ответе не найден JSON-объект"
 
     raw_questions = result.get("questions", [])
     if not isinstance(raw_questions, list):
@@ -247,8 +270,10 @@ def parse_triage_output(content: Any) -> dict[str, Any] | None:
     ))[:10]
     category_code = str(result.get("category_code", "")).strip().upper()
     priority = str(result.get("priority", "")).strip().upper()
-    if not category_code or priority not in PRIORITY_LABELS:
-        return None
+    if not category_code:
+        return None, "В JSON отсутствует обязательное поле category_code"
+    if priority not in PRIORITY_LABELS:
+        return None, "Некорректный или отсутствующий priority; ожидается P1, P2, P3 или P4"
 
     specialist_required = result.get("specialist_required")
     if not isinstance(specialist_required, bool):
@@ -262,7 +287,17 @@ def parse_triage_output(content: Any) -> dict[str, Any] | None:
         "answer": str(result.get("answer", "")).strip()[:12000],
         "questions": questions,
         "knowledge_entry_ids": entry_ids,
-    }
+    }, None
+
+
+def parse_triage_output(content: Any) -> dict[str, Any] | None:
+    """Backward-compatible parser used by callers and tests."""
+    result, _ = parse_triage_output_detailed(content)
+    return result
+
+
+def _record_llm_debug(db: Session, ticket: Ticket, action: str, details: dict[str, Any]) -> None:
+    audit(db, action, None, ticket.id, details)
 
 
 def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
@@ -374,8 +409,9 @@ def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
     ]
     searched_entry_ids: set[str] = set()
 
+    debug_enabled = bool(config.get("debug_enabled"))
     with httpx.Client(timeout=config["timeout"]) as client:
-        for _ in range(6):
+        for attempt in range(1, 7):
             payload = {
                 "model": config["model"],
                 "temperature": 0.1,
@@ -383,15 +419,35 @@ def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
                 "tools": tools,
                 "tool_choice": "auto",
             }
+            request_started = perf_counter()
             response = client.post(endpoint, headers=headers, json=payload)
             response.raise_for_status()
             data = response.json()
+            elapsed_ms = round((perf_counter() - request_started) * 1000)
             choices = data.get("choices") or []
             if not choices or not isinstance(choices[0].get("message"), dict):
+                if debug_enabled:
+                    _record_llm_debug(db, ticket, "LLM_DEBUG_RESPONSE", {
+                        "attempt": attempt,
+                        "elapsed_ms": elapsed_ms,
+                        "error": "Провайдер вернул пустой choices/message",
+                    })
                 return None
-            message = choices[0]["message"]
+            choice = choices[0]
+            message = choice["message"]
             tool_calls = message.get("tool_calls") or []
             if tool_calls:
+                if debug_enabled:
+                    _record_llm_debug(db, ticket, "LLM_DEBUG_TOOL_CALLS", {
+                        "attempt": attempt,
+                        "elapsed_ms": elapsed_ms,
+                        "finish_reason": choice.get("finish_reason"),
+                        "count": len(tool_calls),
+                        "tools": [
+                            str((call.get("function") or {}).get("name") or "unknown")[:100]
+                            for call in tool_calls[:8]
+                        ],
+                    })
                 messages.append(message)
                 for index, tool_call in enumerate(tool_calls):
                     call_id = tool_call.get("id") or "kb-search-%s" % index
@@ -423,12 +479,31 @@ def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
                     })
                 continue
 
-            result = parse_triage_output(message.get("content"))
+            raw_content = message.get("content")
+            result, parse_error = parse_triage_output_detailed(raw_content)
+            if debug_enabled:
+                _record_llm_debug(db, ticket, "LLM_DEBUG_GENERATION", {
+                    "attempt": attempt,
+                    "elapsed_ms": elapsed_ms,
+                    "finish_reason": choice.get("finish_reason"),
+                    "content": sanitize_llm_debug_content(raw_content),
+                })
+                _record_llm_debug(db, ticket, "LLM_DEBUG_PARSE", {
+                    "ok": result is not None,
+                    "error": parse_error,
+                    "category_code": result.get("category_code") if result else None,
+                    "priority": result.get("priority") if result else None,
+                })
             if result is not None:
                 result["_searched_entry_ids"] = sorted(searched_entry_ids)
             return result
-    return None
 
+    if debug_enabled:
+        _record_llm_debug(db, ticket, "LLM_DEBUG_ERROR", {
+            "stage": "tool_loop",
+            "error": "Модель не вернула финальный ответ после 6 циклов tool calling",
+        })
+    return None
 
 
 def choose_assignee(db: Session, category_id: str) -> User | None:
@@ -461,11 +536,21 @@ def process_ticket(ticket_id: str) -> None:
                 llm_result = call_local_llm(config, ticket, db)
                 if llm_result is None:
                     ticket.llm_unavailable = True
+                    if config.get("debug_enabled"):
+                        _record_llm_debug(db, ticket, "LLM_DEBUG_FALLBACK", {
+                            "reason": "no_valid_triage_result",
+                            "message": "Обработка переключена на резервный маршрут",
+                        })
                     audit(db, "LLM_INVALID_RESPONSE", None, ticket.id, {
                         "error": "Модель не вернула корректный JSON для AI-триажа"
                     })
             except Exception as exc:
                 ticket.llm_unavailable = True
+                if config.get("debug_enabled"):
+                    _record_llm_debug(db, ticket, "LLM_DEBUG_ERROR", {
+                        "stage": "request",
+                        "error": "%s: %s" % (type(exc).__name__, str(exc)[:700]),
+                    })
                 audit(db, "LLM_UNAVAILABLE", None, ticket.id, {"error": str(exc)[:500]})
 
         active_categories = db.query(Category).filter(Category.is_active.is_(True)).all()
