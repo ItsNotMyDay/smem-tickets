@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session as DBSession
@@ -14,6 +15,7 @@ from app.services import (
     parse_triage_output_detailed,
     sanitize_llm_debug_content,
     search_knowledge_base,
+    notify_ticket_message_participant,
 )
 
 
@@ -214,3 +216,51 @@ def test_ticket_message_api_route_is_registered():
     ]
     assert len(message_routes) == 1
     assert "POST" in message_routes[0].methods
+
+
+
+def test_new_message_notifies_the_other_ticket_participant():
+    class RecordingDB:
+        def __init__(self):
+            self.items = []
+
+        def add(self, item):
+            self.items.append(item)
+
+    ticket = SimpleNamespace(
+        id="ticket-1",
+        number="ST-TEST-1",
+        requester_id="requester-1",
+        assignee_id="specialist-1",
+    )
+    db = RecordingDB()
+
+    assert notify_ticket_message_participant(db, ticket, "requester-1", "USER") is True
+    assert len(db.items) == 1
+    assert db.items[0].user_id == "specialist-1"
+    assert db.items[0].ticket_id == "ticket-1"
+    assert db.items[0].title == "Новое сообщение от заявителя"
+
+    assert notify_ticket_message_participant(db, ticket, "specialist-1", "IT_SPECIALIST") is True
+    assert len(db.items) == 2
+    assert db.items[1].user_id == "requester-1"
+    assert db.items[1].title == "Новое сообщение от специалиста"
+
+
+def test_ticket_message_sender_does_not_notify_themselves():
+    class RecordingDB:
+        def __init__(self):
+            self.items = []
+
+        def add(self, item):
+            self.items.append(item)
+
+    ticket = SimpleNamespace(
+        id="ticket-2",
+        number="ST-TEST-2",
+        requester_id="requester-2",
+        assignee_id="requester-2",
+    )
+    db = RecordingDB()
+    assert notify_ticket_message_participant(db, ticket, "requester-2", "USER") is False
+    assert db.items == []
