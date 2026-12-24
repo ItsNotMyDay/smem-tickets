@@ -28,8 +28,8 @@ from .security import create_access_token, get_current_user, hash_password, requ
 from .services import (
     ALLOWED_TRANSITIONS, PRIORITY_LABELS, ROLE_LABELS, STATUS_LABELS,
     add_business_minutes, add_message, audit, business_minutes_between,
-    call_local_llm, choose_assignee, config_values, notify, process_ticket,
-    run_scheduler, sla_minutes
+    call_local_llm, choose_assignee, config_values, notify,
+    notify_ticket_message_participant, process_ticket, run_scheduler, sla_minutes
 )
 
 APP_NAME = "SMEM Tickets"
@@ -602,19 +602,7 @@ def add_ticket_message(
                 recipient_notified = True
 
     if not recipient_notified:
-        if author_type == "USER":
-            if ticket.assignee_id and ticket.assignee_id != user.id:
-                notify(
-                    db, ticket.assignee_id, "Новое сообщение от заявителя",
-                    "По заявке %s появилось новое сообщение." % ticket.number,
-                    ticket.id,
-                )
-        elif ticket.requester_id != user.id:
-            notify(
-                db, ticket.requester_id, "Новое сообщение от специалиста",
-                "По вашей заявке %s появилось новое сообщение от специалиста." % ticket.number,
-                ticket.id,
-            )
+        notify_ticket_message_participant(db, ticket, user.id, author_type)
 
     ticket.version += 1
     audit(db, "MESSAGE_ADDED", user.id, ticket.id, {"author_type": author_type})
