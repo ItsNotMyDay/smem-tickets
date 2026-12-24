@@ -669,12 +669,15 @@ function App() {
   const [loading, setLoading] = useState(false); const [error, setError] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false); const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notificationToast, setNotificationToast] = useState<NotificationItem | null>(null);
+  const [desktopPermission, setDesktopPermission] = useState(() =>
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported"
+  );
   const knownNotificationIds = useRef<Set<string> | null>(null);
 
   function syncNotifications(items: NotificationItem[]) {
     const currentIds = new Set(items.map((item) => item.id));
     const previousIds = knownNotificationIds.current;
-    knownNotificationIds.current = new Set([...(previousIds || []), ...currentIds]);
+    knownNotificationIds.current = new Set([...(previousIds || []), ...currentIds].slice(-500));
     setNotifications(items);
     if (!previousIds) return;
 
@@ -688,7 +691,7 @@ function App() {
         const desktop = new Notification(item.title, { body: item.message, tag: item.id });
         desktop.onclick = () => {
           window.focus();
-          if (item.ticket_id) void openTicket(item.ticket_id);
+          if (item.ticket_id) void markRead(item);
           desktop.close();
         };
       });
@@ -793,7 +796,10 @@ function App() {
   }
   async function enableDesktopNotifications() {
     if (typeof Notification === "undefined") return;
-    try { await Notification.requestPermission(); } catch { /* Browser permission may be unavailable. */ }
+    try {
+      const permission = await Notification.requestPermission();
+      setDesktopPermission(permission);
+    } catch { /* Browser permission may be unavailable. */ }
   }
 
   if (!token || !user) return <Login onLogin={handleLogin} />;
@@ -820,8 +826,8 @@ function App() {
       <header className="topbar"><div className="topbar-left"><button className="mobile-menu" onClick={() => setSidebarOpen(true)}>☰</button><div className="breadcrumbs">Строймет <span>/</span> <b>{nav.find((n) => n.id === view)?.label || (view === "new-ticket" ? "Новая заявка" : view === "ticket-detail" ? "Карточка заявки" : "Рабочая область")}</b></div></div>
         <div className="topbar-right"><span className="system-state"><i /> Система активна</span><div className="notification-wrap"><button className="icon-button notification-button" onClick={() => setNotificationsOpen(!notificationsOpen)}><Bell size={18} />{unread > 0 && <i>{unread > 9 ? "9+" : unread}</i>}</button>
           {notificationsOpen && <div className="notification-popover"><div className="popover-head"><b>Уведомления</b><button onClick={() => setNotificationsOpen(false)}><X size={15} /></button></div>
-            {typeof Notification !== "undefined" && Notification.permission === "default" && <button className="text-button" style={{ padding: "8px 0", fontSize: 10 }} onClick={enableDesktopNotifications}>Включить уведомления рабочего стола</button>}
-            {typeof Notification !== "undefined" && Notification.permission === "denied" && <small style={{ display: "block", padding: "6px 0", color: "#929eac", fontSize: 9 }}>Браузер заблокировал системные уведомления. Разрешите их в настройках сайта.</small>}
+            {desktopPermission === "default" && <button className="text-button" style={{ padding: "8px 0", fontSize: 10 }} onClick={enableDesktopNotifications}>Включить уведомления рабочего стола</button>}
+            {desktopPermission === "denied" && <small style={{ display: "block", padding: "6px 0", color: "#929eac", fontSize: 9 }}>Браузер заблокировал системные уведомления. Разрешите их в настройках сайта.</small>}
             {notifications.length ? notifications.slice(0, 8).map((item) => <button key={item.id} className={"notification-item " + (!item.is_read ? "unread" : "")} onClick={() => markRead(item)}><b>{item.title}</b><span>{item.message}</span><small>{formatDate(item.created_at)}</small></button>) : <div className="popover-empty">Новых уведомлений нет</div>}</div>}
         </div><div className="topbar-avatar" title={user.name}>{user.name.slice(0, 1).toUpperCase()}</div></div>
       </header>
