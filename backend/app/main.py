@@ -828,12 +828,48 @@ def update_user(user_id: str, body: UserUpdateBody, db: Session = Depends(get_db
     return user_payload(target)
 
 
+@app.get("/api/admin/tickets/{ticket_id}/llm-debug")
+def admin_ticket_llm_debug(
+    ticket_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin")),
+):
+    if not config_values(db)["debug_enabled"]:
+        return {"enabled": False, "events": []}
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(404, "Заявка не найдена")
+    events = (
+        db.query(AuditLog)
+        .filter(
+            AuditLog.ticket_id == ticket_id,
+            AuditLog.action.like("LLM_DEBUG_%"),
+        )
+        .order_by(AuditLog.created_at.asc())
+        .limit(100)
+        .all()
+    )
+    return {
+        "enabled": True,
+        "events": [
+            {
+                "id": item.id,
+                "action": item.action,
+                "created_at": item.created_at.isoformat(),
+                "details": item.details or {},
+            }
+            for item in events
+        ],
+    }
+
+
 @app.get("/api/admin/config")
 def get_admin_config(db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
     cfg = config_values(db)
     return {
         "base_url": cfg["base_url"], "model": cfg["model"], "timeout": cfg["timeout"],
         "enabled": cfg["enabled"],
+        "debug_enabled": cfg["debug_enabled"],
         "api_key_configured": bool(cfg["api_key"]),
     }
 
