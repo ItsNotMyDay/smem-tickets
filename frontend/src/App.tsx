@@ -686,7 +686,7 @@ function App() {
     const latest = incoming[0];
     setNotificationToast(latest);
 
-    if (document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
+    if ((document.hidden || !document.hasFocus()) && typeof Notification !== "undefined" && Notification.permission === "granted") {
       incoming.slice(0, 5).forEach((item) => {
         const desktop = new Notification(item.title, { body: item.message, tag: item.id });
         desktop.onclick = () => {
@@ -792,6 +792,7 @@ function App() {
   async function markRead(item: NotificationItem) {
     await api("/notifications/" + item.id + "/read", { method: "PATCH" });
     setNotifications((old) => old.map((n) => n.id === item.id ? { ...n, is_read: true } : n));
+    setNotificationsOpen(false);
     if (item.ticket_id) openTicket(item.ticket_id);
   }
   async function enableDesktopNotifications() {
