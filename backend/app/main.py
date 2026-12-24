@@ -869,13 +869,47 @@ def test_llm_config(db: Session = Depends(get_db), user: User = Depends(require_
         headers["Authorization"] = "Bearer " + cfg["api_key"]
     try:
         import httpx
+        test_tool = [{
+            "type": "function",
+            "function": {
+                "name": "search_knowledge_base",
+                "description": "Test tool call used to verify the model's tool-calling support.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+        }]
         with httpx.Client(timeout=cfg["timeout"]) as client:
             response = client.post(endpoint, headers=headers, json={
-                "model": cfg["model"], "messages": [{"role": "user", "content": "Ответь одним словом: OK"}],
+                "model": cfg["model"],
+                "messages": [
+                    {"role": "system", "content": "Для проверки обязательно вызови инструмент search_knowledge_base."},
+                    {"role": "user", "content": "Вызови search_knowledge_base с query='проверка подключения'."},
+                ],
+                "tools": test_tool,
+                "tool_choice": "auto",
                 "temperature": 0,
             })
             response.raise_for_status()
-        return {"ok": True, "message": "Модель ответила на тестовый запрос"}
+            data = response.json()
+        message = (data.get("choices") or [{}])[0].get("message") or {}
+        tool_calls = message.get("tool_calls") or []
+        tool_supported = any(
+            (call.get("function") or {}).get("name") == "search_knowledge_base"
+            for call in tool_calls
+        )
+        if not tool_supported:
+            raise HTTPException(
+                502,
+                "API доступен, но модель не вызвала инструмент search_knowledge_base. "
+                "Проверьте поддержку tool calling и совместимый chat template.",
+            )
+        return {"ok": True, "message": "Подключение работает, модель умеет вызывать поиск по базе знаний"}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(502, "Не удалось связаться с LLM API: %s" % str(exc)[:300])
 
