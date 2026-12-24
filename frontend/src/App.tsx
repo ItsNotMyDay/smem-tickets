@@ -481,7 +481,7 @@ function ReportsPage({ summary }: { summary: Summary | null }) {
 }
 
 function AdminPage() {
-  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 20, enabled: false });
+  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 120, enabled: false });
   const [users, setUsers] = useState<User[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sla, setSla] = useState<any[]>([]);
