@@ -480,13 +480,14 @@ def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
                 continue
 
             raw_content = message.get("content")
-            result, parse_error = parse_triage_output_detailed(raw_content)
+            user_facing_content = sanitize_llm_debug_content(raw_content, limit=30000)
+            result, parse_error = parse_triage_output_detailed(user_facing_content)
             if debug_enabled:
                 _record_llm_debug(db, ticket, "LLM_DEBUG_GENERATION", {
                     "attempt": attempt,
                     "elapsed_ms": elapsed_ms,
                     "finish_reason": choice.get("finish_reason"),
-                    "content": sanitize_llm_debug_content(raw_content),
+                    "content": user_facing_content[:12000],
                 })
                 _record_llm_debug(db, ticket, "LLM_DEBUG_PARSE", {
                     "ok": result is not None,
