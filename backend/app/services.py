@@ -216,7 +216,7 @@ def sanitize_llm_debug_content(content: Any, limit: int = 12000) -> str:
         )
     text = str(content or "")
     text = re.sub(
-        r"<think\\b[^>]*>.*?</think\\s*>",
+        r"<think\b[^>]*>.*?</think\s*>",
         "[скрытый блок рассуждений пропущен]",
         text,
         flags=re.IGNORECASE | re.DOTALL,
