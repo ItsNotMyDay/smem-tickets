@@ -188,3 +188,17 @@ def test_debug_diagnostics_hide_explicit_think_blocks():
     assert "private reasoning" not in sanitized
     assert "скрытый блок рассуждений пропущен" in sanitized
     assert '{"priority":"P3"}' in sanitized
+
+
+def test_triage_parser_ignores_json_inside_explicit_think_block():
+    content = (
+        '<think>{"category_code":"OTHER","priority":"P1"}</think>'
+        '{"category_code":"SOFTWARE","priority":"P3","specialist_required":false,'
+        '"answer":"Ответ","questions":[],"knowledge_entry_ids":[]}'
+    )
+    visible_output = sanitize_llm_debug_content(content, limit=30000)
+    result, error = parse_triage_output_detailed(visible_output)
+    assert error is None
+    assert result is not None
+    assert result["category_code"] == "SOFTWARE"
+    assert result["priority"] == "P3"
