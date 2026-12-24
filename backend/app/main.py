@@ -559,13 +559,18 @@ def add_ticket_message(
     if ticket.status == "CLOSED":
         raise HTTPException(409, "Нельзя добавлять сообщения в закрытую заявку")
     author_type = "IT_SPECIALIST" if "specialist" in role_codes(user) or is_manager(user) else "USER"
-    add_message(db, ticket, body.content.strip(), user.id, author_type)
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(422, "Сообщение не может быть пустым")
+    add_message(db, ticket, content, user.id, author_type)
+
+    recipient_notified = False
     if ticket.status == "WAITING" and ticket.requester_id == user.id:
         was_ai_clarification = ticket.waiting_reason == "Ожидается уточнение от заявителя"
         if was_ai_clarification:
             for question in ticket.questions:
                 if question.answer is None:
-                    question.answer = body.content.strip()
+                    question.answer = content
                     question.answered_at = utcnow()
         now = utcnow()
         for period in ticket.waiting_periods:
@@ -579,13 +584,38 @@ def add_ticket_message(
         if was_ai_clarification:
             background_tasks.add_task(process_ticket, ticket.id)
         elif ticket.assignee_id:
-            notify(db, ticket.assignee_id, "Новое сообщение", "По заявке %s поступила информация; работа возобновлена." % ticket.number, ticket.id)
+            notify(
+                db, ticket.assignee_id, "Новое сообщение от заявителя",
+                "По заявке %s поступила дополнительная информация; работа возобновлена." % ticket.number,
+                ticket.id,
+            )
+            recipient_notified = True
         else:
             assignee = choose_assignee(db, ticket.category_id)
             ticket.assignee_id = assignee.id if assignee else None
-            notify(db, ticket.assignee_id, "Заявка возобновлена", "Заявка %s требует продолжения работы." % ticket.number, ticket.id)
-    elif ticket.assignee_id and ticket.assignee_id != user.id:
-        notify(db, ticket.assignee_id, "Новое сообщение", "По заявке %s появилось новое сообщение." % ticket.number, ticket.id)
+            if ticket.assignee_id:
+                notify(
+                    db, ticket.assignee_id, "Новое сообщение от заявителя",
+                    "Заявка %s возобновлена и требует продолжения работы." % ticket.number,
+                    ticket.id,
+                )
+                recipient_notified = True
+
+    if not recipient_notified:
+        if author_type == "USER":
+            if ticket.assignee_id and ticket.assignee_id != user.id:
+                notify(
+                    db, ticket.assignee_id, "Новое сообщение от заявителя",
+                    "По заявке %s появилось новое сообщение." % ticket.number,
+                    ticket.id,
+                )
+        elif ticket.requester_id != user.id:
+            notify(
+                db, ticket.requester_id, "Новое сообщение от специалиста",
+                "По вашей заявке %s появилось новое сообщение от специалиста." % ticket.number,
+                ticket.id,
+            )
+
     ticket.version += 1
     audit(db, "MESSAGE_ADDED", user.id, ticket.id, {"author_type": author_type})
     db.commit()
