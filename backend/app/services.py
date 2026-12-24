@@ -216,7 +216,7 @@ def sanitize_llm_debug_content(content: Any, limit: int = 12000) -> str:
         )
     text = str(content or "")
     text = re.sub(
-        r"<think\b[^>]*>.*?</think\s*>",
+        r"<think\b[^>]*>.*?(?:</think\s*>|$)",
         "[скрытый блок рассуждений пропущен]",
         text,
         flags=re.IGNORECASE | re.DOTALL,
@@ -560,6 +560,12 @@ def process_ticket(ticket_id: str) -> None:
         fallback_category = category_by_code.get("OTHER") or active_categories[0]
         if llm_result is not None and llm_result.get("category_code") not in category_by_code:
             ticket.llm_unavailable = True
+            if config.get("debug_enabled"):
+                _record_llm_debug(db, ticket, "LLM_DEBUG_DECISION_INVALID", {
+                    "category_code": llm_result.get("category_code"),
+                    "allowed_category_codes": sorted(category_by_code),
+                    "error": "Модель вернула JSON, но выбрала неизвестную или отключенную категорию",
+                })
             audit(db, "LLM_INVALID_DECISION", None, ticket.id, {
                 "error": "Модель выбрала неизвестную или отключенную категорию",
                 "category_code": llm_result.get("category_code"),
