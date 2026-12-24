@@ -126,6 +126,21 @@ def tokenise(value: str) -> set[str]:
     }
 
 
+def config_values(db: Session) -> dict[str, Any]:
+    row = db.query(ConfigEntry).filter(ConfigEntry.key == "llm").first()
+    values = dict(row.value) if row else {}
+    return {
+        "base_url": values.get("base_url") or os.getenv("LLM_BASE_URL", ""),
+        "model": values.get("model") or os.getenv("LLM_MODEL", ""),
+        "api_key": values.get("api_key") or os.getenv("LLM_API_KEY", ""),
+        "timeout": int(values.get("timeout") or os.getenv("LLM_TIMEOUT", "120")),
+        "enabled": bool(values.get(
+            "enabled",
+            bool(os.getenv("LLM_BASE_URL") and os.getenv("LLM_MODEL")),
+        )),
+    }
+
+
 def search_knowledge_base(
     db: Session,
     query: str,
