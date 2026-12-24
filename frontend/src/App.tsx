@@ -286,6 +286,7 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
             const details = event.details || {};
             const labels: Record<string, string> = {
               LLM_DEBUG_TOOL_CALLS: "Вызов инструмента",
+              LLM_DEBUG_STREAM: "Потоковая генерация (текущий фрагмент)",
               LLM_DEBUG_GENERATION: "Финальный ответ модели",
               LLM_DEBUG_PARSE: "Разбор структурированного ответа",
               LLM_DEBUG_ERROR: "Ошибка запроса",
@@ -296,6 +297,7 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
             return <details className="llm-debug-event" key={event.id} open={index === llmDebug.events.length - 1}>
               <summary><b>{labels[event.action] || event.action}</b><small>{formatDate(event.created_at)}</small></summary>
               {details.elapsed_ms !== undefined && <p>Время запроса: {details.elapsed_ms} мс</p>}
+              {details.chars !== undefined && <p>{details.partial ? "Получено символов" : "Символов"}: {details.chars}{details.interrupted ? " · поток прерван" : ""}</p>}
               {details.finish_reason && <p>Завершение: {details.finish_reason}</p>}
               {details.tools?.length > 0 && <p>Инструменты: {details.tools.join(", ")}</p>}
               {details.error && <p className="error-text">{details.error}</p>}
