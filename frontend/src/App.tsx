@@ -222,7 +222,10 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
   onStatus: (body: any) => Promise<void>; onFeedback: (body: any) => Promise<void>; onSend: (content: string) => Promise<void>;
 }) {
   const [message, setMessage] = useState(""); const [resolution, setResolution] = useState(ticket.resolution || "");
-  const [busy, setBusy] = useState(false); const roles = rolesOf(currentUser);
+  const [busy, setBusy] = useState(false);
+  const [llmDebug, setLlmDebug] = useState<any>(null);
+  const roles = rolesOf(currentUser);
+  const isAdmin = roles.has("admin");
   const requester = ticket.requester?.id === currentUser.id;
   const specialist = roles.has("specialist") || isManager(currentUser);
   const canWork = specialist && (!ticket.assignee || ticket.assignee.id === currentUser.id || isManager(currentUser));
@@ -230,6 +233,24 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
   const triagePending = ticket.status === "NEW" && ticket.messages?.length === 1
     && ticket.messages[0]?.author_type === "SYSTEM"
     && String(ticket.messages[0]?.content || "").includes("AI определяет категорию");
+  useEffect(() => {
+    if (!isAdmin) { setLlmDebug(null); return; }
+    let active = true;
+    const loadDebug = async () => {
+      try {
+        const result = await api<any>("/admin/tickets/" + ticket.id + "/llm-debug");
+        if (active) setLlmDebug(result);
+      } catch {
+        if (active) setLlmDebug(null);
+      }
+    };
+    void loadDebug();
+    const interval = triagePending ? window.setInterval(loadDebug, 1500) : null;
+    return () => {
+      active = false;
+      if (interval !== null) window.clearInterval(interval);
+    };
+  }, [ticket.id, isAdmin, triagePending]);
   async function run(action: () => Promise<void>) { setBusy(true); try { await action(); } finally { setBusy(false); } }
   return <div className="page-stack">
     <div className="detail-topline"><button className="back-link" onClick={onBack}><ArrowLeft size={16} /> Все заявки</button><button className="icon-button" title="Обновить" onClick={onRefresh}><Activity size={17} /></button></div>
@@ -242,7 +263,7 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
           <p className="ticket-description">{ticket.description}</p>
           {triagePending && <div className="notice info"><Sparkles size={16} /><span>AI анализирует обращение: определяет категорию и приоритет, рассчитывает SLA и проверяет базу знаний. Карточка обновится автоматически.</span></div>}
           {ticket.attachments?.length > 0 && <div className="attachments"><b>Вложения</b>{ticket.attachments.map((file: any) => <button key={file.id} className="attachment-link" onClick={() => downloadFile(file.url, file.name)}><FileText size={15} />{file.name}<Download size={13} /></button>)}</div>}
-          {ticket.llm_unavailable && <div className="notice warning"><AlertCircle size={16} /><span>Локальная AI-модель недоступна. Заявка передана специалисту без автоматической обработки.</span></div>}
+          {ticket.llm_unavailable && <div className="notice warning"><AlertCircle size={16} /><span>AI не завершил автоматическую обработку. Заявка передана специалисту.</span></div>}
           {ticket.status === "WAITING" && ticket.waiting_reason && <div className="notice info"><Clock3 size={16} /><span>{ticket.waiting_reason}{ticket.waiting_until ? " · плановый срок " + formatDate(ticket.waiting_until) : ""}</span></div>}
         </section>
         <section className="surface-card conversation-card">
@@ -258,6 +279,31 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
         </section>
       </main>
       <aside className="detail-aside">
+        {isAdmin && llmDebug?.enabled && <section className="surface-card side-card">
+          <div className="section-heading"><div><span className="eyebrow muted">Режим разработки</span><h3>Диагностика LLM</h3></div><span className="count-chip">{llmDebug.events?.length || 0}</span></div>
+          {(!llmDebug.events || llmDebug.events.length === 0) && <p className="muted-cell">Пока нет диагностических событий. Они появятся после запроса к модели.</p>}
+          {(llmDebug.events || []).map((event: any, index: number) => {
+            const details = event.details || {};
+            const labels: Record<string, string> = {
+              LLM_DEBUG_TOOL_CALLS: "Вызов инструмента",
+              LLM_DEBUG_GENERATION: "Финальный ответ модели",
+              LLM_DEBUG_PARSE: "Разбор структурированного ответа",
+              LLM_DEBUG_ERROR: "Ошибка запроса",
+              LLM_DEBUG_RESPONSE: "Ответ API",
+              LLM_DEBUG_FALLBACK: "Резервная обработка"
+            };
+            return <details className="llm-debug-event" key={event.id} open={index === llmDebug.events.length - 1}>
+              <summary><b>{labels[event.action] || event.action}</b><small>{formatDate(event.created_at)}</small></summary>
+              {details.elapsed_ms !== undefined && <p>Время запроса: {details.elapsed_ms} мс</p>}
+              {details.finish_reason && <p>Завершение: {details.finish_reason}</p>}
+              {details.tools?.length > 0 && <p>Инструменты: {details.tools.join(", ")}</p>}
+              {details.error && <p className="error-text">{details.error}</p>}
+              {details.content !== undefined && <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 420, overflow: "auto", fontSize: 12 }}>{details.content || "(пустой ответ)"}</pre>}
+              {details.ok === true && <p>Ответ принят. Категория: {details.category_code}; приоритет: {details.priority}.</p>}
+              {details.ok === false && <p>Ответ не прошёл проверку формата: {details.error || "причина не указана"}.</p>}
+            </details>;
+          })}
+        </section>}
         <section className="surface-card side-card"><div className="section-heading"><h3>Карточка заявки</h3></div>
           <InfoLine label="Заявитель" value={ticket.requester?.name} /><InfoLine label="Исполнитель" value={ticket.assignee?.name || "Не назначен"} />
           <InfoLine label="Ответить до" value={formatDate(ticket.first_response_deadline)} />
@@ -481,7 +527,7 @@ function ReportsPage({ summary }: { summary: Summary | null }) {
 }
 
 function AdminPage() {
-  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 120, enabled: false });
+  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 120, enabled: false, debug_enabled: false });
   const [users, setUsers] = useState<User[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sla, setSla] = useState<any[]>([]);
@@ -596,6 +642,9 @@ function AdminPage() {
         <span className={"publish-state " + (config.enabled ? "published" : "draft")}>{config.enabled ? "Включена" : "Отключена"}</span>
       </div>
       <div className="notice info"><ShieldCheck size={16} /><span>Модель должна поддерживать OpenAI-compatible tool calling: она сама вызывает поиск по опубликованной базе знаний и принимает решение о передаче специалисту.</span></div>
+      <div className={"notice " + (config.debug_enabled ? "success" : "info")}><Activity size={16} /><span>{config.debug_enabled
+        ? "Диагностика включена: в карточках заявок администраторам доступны финальный ответ модели, время генерации и ошибки разбора."
+        : "Диагностика выключена. Для просмотра ответов модели в режиме разработки добавьте LLM_DEBUG=true в .env и пересоздайте backend."}</span></div>
       <label className="toggle-line">
         <span><b>Использовать AI-первую линию</b><small>При сбое модель отключается для заявки, а обращение направляется специалисту.</small></span>
         <input type="checkbox" checked={config.enabled} onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} />
