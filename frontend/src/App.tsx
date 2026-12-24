@@ -647,7 +647,7 @@ function AdminPage() {
         ? "Диагностика включена: в карточках заявок администраторам доступны финальный ответ модели, время генерации и ошибки разбора."
         : "Диагностика выключена. Для просмотра ответов модели в режиме разработки добавьте LLM_DEBUG=true в .env и пересоздайте backend."}</span></div>
       <label className="toggle-line">
-        <span><b>Использовать AI-первую линию</b><small>При сбое модель отключается для заявки, а обращение направляется специалисту.</small></span>
+        <span><b>Использовать AI-первую линию</b><small>Если API недоступен или ответ не проходит проверку, конкретная заявка передается специалисту.</small></span>
         <input type="checkbox" checked={config.enabled} onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} />
       </label>
       <label className="field-label">Базовый URL API<input placeholder="http://127.0.0.1:3000/v1" value={config.base_url} onChange={(e) => setConfig({ ...config, base_url: e.target.value })} /></label>
