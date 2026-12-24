@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import React from "react";
 import {
   Activity, AlertCircle, ArrowLeft, ArrowUpRight, Bell, BookOpen, Check,
@@ -223,9 +223,7 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
 }) {
   const [message, setMessage] = useState(""); const [resolution, setResolution] = useState(ticket.resolution || "");
   const [busy, setBusy] = useState(false);
-  const [llmDebug, setLlmDebug] = useState<any>(null);
   const roles = rolesOf(currentUser);
-  const isAdmin = roles.has("admin");
   const requester = ticket.requester?.id === currentUser.id;
   const specialist = roles.has("specialist") || isManager(currentUser);
   const canWork = specialist && (!ticket.assignee || ticket.assignee.id === currentUser.id || isManager(currentUser));
@@ -233,24 +231,6 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
   const triagePending = ticket.status === "NEW" && ticket.messages?.length === 1
     && ticket.messages[0]?.author_type === "SYSTEM"
     && String(ticket.messages[0]?.content || "").includes("AI определяет категорию");
-  useEffect(() => {
-    if (!isAdmin) return;
-    let active = true;
-    const loadDebug = async () => {
-      try {
-        const result = await api<any>("/admin/tickets/" + ticket.id + "/llm-debug");
-        if (active) setLlmDebug(result);
-      } catch {
-        if (active) setLlmDebug(null);
-      }
-    };
-    void loadDebug();
-    const interval = triagePending ? window.setInterval(loadDebug, 1500) : null;
-    return () => {
-      active = false;
-      if (interval !== null) window.clearInterval(interval);
-    };
-  }, [ticket.id, isAdmin, triagePending]);
   async function run(action: () => Promise<void>) { setBusy(true); try { await action(); } finally { setBusy(false); } }
   return <div className="page-stack">
     <div className="detail-topline"><button className="back-link" onClick={onBack}><ArrowLeft size={16} /> Все заявки</button><button className="icon-button" title="Обновить" onClick={onRefresh}><Activity size={17} /></button></div>
@@ -279,34 +259,6 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
         </section>
       </main>
       <aside className="detail-aside">
-        {isAdmin && llmDebug?.enabled && <section className="surface-card side-card">
-          <div className="section-heading"><div><span className="eyebrow muted">Режим разработки</span><h3>Диагностика LLM</h3></div><span className="count-chip">{llmDebug.events?.length || 0}</span></div>
-          {(!llmDebug.events || llmDebug.events.length === 0) && <p className="muted-cell">Пока нет диагностических событий. Они появятся после запроса к модели.</p>}
-          {(llmDebug.events || []).map((event: any, index: number) => {
-            const details = event.details || {};
-            const labels: Record<string, string> = {
-              LLM_DEBUG_TOOL_CALLS: "Вызов инструмента",
-              LLM_DEBUG_STREAM: "Потоковая генерация (текущий фрагмент)",
-              LLM_DEBUG_GENERATION: "Финальный ответ модели",
-              LLM_DEBUG_PARSE: "Разбор структурированного ответа",
-              LLM_DEBUG_ERROR: "Ошибка запроса",
-              LLM_DEBUG_RESPONSE: "Ответ API",
-              LLM_DEBUG_FALLBACK: "Резервная обработка",
-              LLM_DEBUG_DECISION_INVALID: "Недопустимое решение модели"
-            };
-            return <details className="llm-debug-event" key={event.id} open={index === llmDebug.events.length - 1}>
-              <summary><b>{labels[event.action] || event.action}</b><small>{formatDate(event.created_at)}</small></summary>
-              {details.elapsed_ms !== undefined && <p>Время запроса: {details.elapsed_ms} мс</p>}
-              {details.chars !== undefined && <p>{details.partial ? "Получено символов" : "Символов"}: {details.chars}{details.interrupted ? " · поток прерван" : ""}</p>}
-              {details.finish_reason && <p>Завершение: {details.finish_reason}</p>}
-              {details.tools?.length > 0 && <p>Инструменты: {details.tools.join(", ")}</p>}
-              {details.error && <p className="error-text">{details.error}</p>}
-              {details.content !== undefined && <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 420, overflow: "auto", fontSize: 12 }}>{details.content || "(пустой ответ)"}</pre>}
-              {details.ok === true && <p>Ответ принят. Категория: {details.category_code}; приоритет: {details.priority}.</p>}
-              {details.ok === false && <p>Ответ не прошёл проверку формата: {details.error || "причина не указана"}.</p>}
-            </details>;
-          })}
-        </section>}
         <section className="surface-card side-card"><div className="section-heading"><h3>Карточка заявки</h3></div>
           <InfoLine label="Заявитель" value={ticket.requester?.name} /><InfoLine label="Исполнитель" value={ticket.assignee?.name || "Не назначен"} />
           <InfoLine label="Ответить до" value={formatDate(ticket.first_response_deadline)} />
@@ -530,7 +482,7 @@ function ReportsPage({ summary }: { summary: Summary | null }) {
 }
 
 function AdminPage() {
-  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 120, enabled: false, debug_enabled: false });
+  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 120, enabled: false });
   const [users, setUsers] = useState<User[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sla, setSla] = useState<any[]>([]);
@@ -645,9 +597,6 @@ function AdminPage() {
         <span className={"publish-state " + (config.enabled ? "published" : "draft")}>{config.enabled ? "Включена" : "Отключена"}</span>
       </div>
       <div className="notice info"><ShieldCheck size={16} /><span>Модель должна поддерживать OpenAI-compatible tool calling: она сама вызывает поиск по опубликованной базе знаний и принимает решение о передаче специалисту.</span></div>
-      <div className={"notice " + (config.debug_enabled ? "success" : "info")}><Activity size={16} /><span>{config.debug_enabled
-        ? "Диагностика включена: в карточках заявок администраторам доступны потоковые фрагменты генерации, итоговый ответ и ошибки разбора."
-        : "Диагностика выключена. Для просмотра ответов модели в режиме разработки добавьте LLM_DEBUG=true в .env и пересоздайте backend."}</span></div>
       <label className="toggle-line">
         <span><b>Использовать AI-первую линию</b><small>Если API недоступен или ответ не проходит проверку, конкретная заявка передается специалисту.</small></span>
         <input type="checkbox" checked={config.enabled} onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} />
@@ -719,6 +668,38 @@ function App() {
   const [selectedId, setSelectedId] = useState(""); const [detail, setDetail] = useState<TicketDetail | null>(null);
   const [loading, setLoading] = useState(false); const [error, setError] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false); const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [notificationToast, setNotificationToast] = useState<NotificationItem | null>(null);
+  const knownNotificationIds = useRef<Set<string> | null>(null);
+
+  function syncNotifications(items: NotificationItem[]) {
+    const currentIds = new Set(items.map((item) => item.id));
+    const previousIds = knownNotificationIds.current;
+    knownNotificationIds.current = new Set([...(previousIds || []), ...currentIds]);
+    setNotifications(items);
+    if (!previousIds) return;
+
+    const incoming = items.filter((item) => !previousIds.has(item.id));
+    if (incoming.length === 0) return;
+    const latest = incoming[0];
+    setNotificationToast(latest);
+
+    if (document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      incoming.slice(0, 5).forEach((item) => {
+        const desktop = new Notification(item.title, { body: item.message, tag: item.id });
+        desktop.onclick = () => {
+          window.focus();
+          if (item.ticket_id) void openTicket(item.ticket_id);
+          desktop.close();
+        };
+      });
+    }
+  }
+
+  useEffect(() => {
+    if (!notificationToast) return;
+    const timer = window.setTimeout(() => setNotificationToast(null), 7000);
+    return () => window.clearTimeout(timer);
+  }, [notificationToast?.id]);
 
   async function refreshAll() {
     setLoading(true);
@@ -727,7 +708,7 @@ function App() {
         api<TicketItem[]>("/tickets"), api<Category[]>("/catalog/categories"),
         api<Summary>("/reports/summary"), api<NotificationItem[]>("/notifications")
       ]);
-      setTickets(ticketData); setCategories(categoryData); setSummary(reportData); setNotifications(notificationData); setError("");
+      setTickets(ticketData); setCategories(categoryData); setSummary(reportData); syncNotifications(notificationData); setError("");
     } catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить данные"); }
     finally { setLoading(false); }
   }
@@ -747,12 +728,36 @@ function App() {
   }, [token]);
   useEffect(() => { if (user) refreshAll(); }, [user]);
   useEffect(() => {
-    if (!selectedId || !detail) return;
+    if (!user || !token) return;
+    let active = true;
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const latest = await api<NotificationItem[]>("/notifications");
+        if (active) syncNotifications(latest);
+      } catch {
+        // Notification polling is best-effort; do not interrupt the current screen.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void poll();
+    const interval = window.setInterval(poll, 3000);
+    const onVisibilityChange = () => { if (!document.hidden) void poll(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [user?.id, token]);
+  useEffect(() => {
+    if (!selectedId || !detail || view !== "ticket-detail") return;
     const pending = detail.status === "NEW" && detail.messages?.length === 1
       && detail.messages[0]?.author_type === "SYSTEM"
       && String(detail.messages[0]?.content || "").includes("AI определяет категорию");
-    if (!pending) return;
-
     let attempts = 0;
     const interval = window.setInterval(async () => {
       attempts += 1;
@@ -764,10 +769,10 @@ function App() {
       } catch {
         // Keep polling while the server is processing the ticket.
       }
-      if (attempts >= 480) window.clearInterval(interval);
-    }, 1500);
+      if (pending && attempts >= 480) window.clearInterval(interval);
+    }, pending ? 1500 : 4000);
     return () => window.clearInterval(interval);
-  }, [selectedId, detail?.status, detail?.messages?.length]);
+  }, [selectedId, view, detail?.status, detail?.messages?.length]);
   function handleLogin(newToken: string, person: User) { setTokenState(newToken); setUser(person); }
   function logout() { setToken(""); setTokenState(""); setUser(null); setDetail(null); setView("dashboard"); }
   async function createTicket(data: FormData) {
@@ -781,6 +786,10 @@ function App() {
     await api("/notifications/" + item.id + "/read", { method: "PATCH" });
     setNotifications((old) => old.map((n) => n.id === item.id ? { ...n, is_read: true } : n));
     if (item.ticket_id) openTicket(item.ticket_id);
+  }
+  async function enableDesktopNotifications() {
+    if (typeof Notification === "undefined") return;
+    try { await Notification.requestPermission(); } catch { /* Browser permission may be unavailable. */ }
   }
 
   if (!token || !user) return <Login onLogin={handleLogin} />;
@@ -806,9 +815,26 @@ function App() {
     <main className="main-area">
       <header className="topbar"><div className="topbar-left"><button className="mobile-menu" onClick={() => setSidebarOpen(true)}>☰</button><div className="breadcrumbs">Строймет <span>/</span> <b>{nav.find((n) => n.id === view)?.label || (view === "new-ticket" ? "Новая заявка" : view === "ticket-detail" ? "Карточка заявки" : "Рабочая область")}</b></div></div>
         <div className="topbar-right"><span className="system-state"><i /> Система активна</span><div className="notification-wrap"><button className="icon-button notification-button" onClick={() => setNotificationsOpen(!notificationsOpen)}><Bell size={18} />{unread > 0 && <i>{unread > 9 ? "9+" : unread}</i>}</button>
-          {notificationsOpen && <div className="notification-popover"><div className="popover-head"><b>Уведомления</b><button onClick={() => setNotificationsOpen(false)}><X size={15} /></button></div>{notifications.length ? notifications.slice(0, 8).map((item) => <button key={item.id} className={"notification-item " + (!item.is_read ? "unread" : "")} onClick={() => markRead(item)}><b>{item.title}</b><span>{item.message}</span><small>{formatDate(item.created_at)}</small></button>) : <div className="popover-empty">Новых уведомлений нет</div>}</div>}
+          {notificationsOpen && <div className="notification-popover"><div className="popover-head"><b>Уведомления</b><button onClick={() => setNotificationsOpen(false)}><X size={15} /></button></div>
+            {typeof Notification !== "undefined" && Notification.permission !== "granted" && <button className="text-button" style={{ padding: "8px 0", fontSize: 10 }} onClick={enableDesktopNotifications}>Включить уведомления рабочего стола</button>}
+            {notifications.length ? notifications.slice(0, 8).map((item) => <button key={item.id} className={"notification-item " + (!item.is_read ? "unread" : "")} onClick={() => markRead(item)}><b>{item.title}</b><span>{item.message}</span><small>{formatDate(item.created_at)}</small></button>) : <div className="popover-empty">Новых уведомлений нет</div>}</div>}
         </div><div className="topbar-avatar" title={user.name}>{user.name.slice(0, 1).toUpperCase()}</div></div>
       </header>
+      {notificationToast && <div
+        role="button"
+        tabIndex={0}
+        onClick={() => { const item = notificationToast; setNotificationToast(null); void markRead(item); }}
+        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); const item = notificationToast; setNotificationToast(null); void markRead(item); } }}
+        style={{ position: "fixed", right: 24, bottom: 24, zIndex: 50, width: "min(360px, calc(100vw - 32px))", display: "flex", alignItems: "flex-start", gap: 12, padding: 16, background: "#ffffff", border: "1px solid #dfe6f0", borderRadius: 12, boxShadow: "0 12px 35px #17263a24", cursor: "pointer" }}
+      >
+        <span style={{ width: 34, height: 34, borderRadius: 9, background: "#edf3ff", color: "#356be8", display: "grid", placeItems: "center", flex: "none" }}><Bell size={17} /></span>
+        <span style={{ display: "grid", gap: 4, minWidth: 0, flex: 1 }}>
+          <b style={{ fontSize: 12, color: "#26364b" }}>{notificationToast.title}</b>
+          <span style={{ fontSize: 11, color: "#718197", lineHeight: 1.5 }}>{notificationToast.message}</span>
+          <small style={{ fontSize: 9, color: "#9aa5b2" }}>Нажмите, чтобы открыть заявку</small>
+        </span>
+        <button aria-label="Закрыть уведомление" onClick={(event) => { event.stopPropagation(); setNotificationToast(null); }} style={{ border: 0, background: "transparent", color: "#8b97a7", cursor: "pointer", padding: 0 }}><X size={15} /></button>
+      </div>}
       <div className="content-area">
         {error && <div className="error-box global-error"><AlertCircle size={16} />{error}<button onClick={() => setError("")}><X size={14} /></button></div>}
         {loading && <div className="loading-line" />}
