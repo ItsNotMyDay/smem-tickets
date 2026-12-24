@@ -120,6 +120,34 @@ def add_message(db: Session, ticket: Ticket, content: str, author_id: str | None
     db.add(Message(ticket_id=ticket.id, author_id=author_id, author_type=author_type, content=content))
 
 
+def notify_ticket_message_participant(
+    db: Session,
+    ticket: Ticket,
+    sender_id: str,
+    author_type: str,
+) -> bool:
+    """Notify the other side of a ticket conversation about a newly posted message."""
+    if author_type == "USER":
+        recipient_id = ticket.assignee_id
+        if not recipient_id or recipient_id == sender_id:
+            return False
+        notify(
+            db, recipient_id, "Новое сообщение от заявителя",
+            "По заявке %s появилось новое сообщение." % ticket.number,
+            ticket.id,
+        )
+        return True
+
+    if ticket.requester_id == sender_id:
+        return False
+    notify(
+        db, ticket.requester_id, "Новое сообщение от специалиста",
+        "По вашей заявке %s появилось новое сообщение от специалиста." % ticket.number,
+        ticket.id,
+    )
+    return True
+
+
 def tokenise(value: str) -> set[str]:
     return {
         token for token in re.findall(r"[a-zа-яё0-9]{2,}", (value or "").lower())
