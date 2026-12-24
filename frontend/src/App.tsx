@@ -712,7 +712,7 @@ function App() {
       } catch {
         // Keep polling while the server is processing the ticket.
       }
-      if (attempts >= 40) window.clearInterval(interval);
+      if (attempts >= 480) window.clearInterval(interval);
     }, 1500);
     return () => window.clearInterval(interval);
   }, [selectedId, detail?.status, detail?.messages?.length]);
