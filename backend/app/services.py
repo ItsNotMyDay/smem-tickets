@@ -230,13 +230,18 @@ def parse_triage_output(content: Any) -> dict[str, Any] | None:
         str(item).strip()[:36] for item in raw_ids
         if isinstance(item, str) and item.strip()
     ))[:10]
+    category_code = str(result.get("category_code", "")).strip().upper()
+    priority = str(result.get("priority", "")).strip().upper()
+    if not category_code or priority not in PRIORITY_LABELS:
+        return None
+
     specialist_required = result.get("specialist_required")
     if not isinstance(specialist_required, bool):
         specialist_required = True
 
     return {
-        "category_code": str(result.get("category_code", "")).strip().upper(),
-        "priority": str(result.get("priority", "")).strip().upper(),
+        "category_code": category_code,
+        "priority": priority,
         "specialist_required": specialist_required,
         "specialist_reason": str(result.get("specialist_reason", "")).strip()[:1500],
         "answer": str(result.get("answer", "")).strip()[:12000],
@@ -442,13 +447,18 @@ def process_ticket(ticket_id: str) -> None:
             raise RuntimeError("Нет активных категорий для классификации заявок")
         category_by_code = {item.code.upper(): item for item in active_categories}
         fallback_category = category_by_code.get("OTHER") or active_categories[0]
+        if llm_result is not None and llm_result.get("category_code") not in category_by_code:
+            audit(db, "LLM_INVALID_DECISION", None, ticket.id, {
+                "error": "Модель выбрала неизвестную или отключенную категорию",
+                "category_code": llm_result.get("category_code"),
+            })
+            llm_result = None
+
         selected_category = fallback_category
         selected_priority = "P3"
         if llm_result is not None:
-            selected_category = category_by_code.get(llm_result.get("category_code", "")) or fallback_category
-            requested_priority = llm_result.get("priority", "")
-            if requested_priority in PRIORITY_LABELS:
-                selected_priority = requested_priority
+            selected_category = category_by_code[llm_result["category_code"]]
+            selected_priority = llm_result["priority"]
 
         ticket.category_id = selected_category.id
         ticket.priority = selected_priority
