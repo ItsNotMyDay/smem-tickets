@@ -1,11 +1,17 @@
 from datetime import datetime, timezone
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session as DBSession
+
+from app.database import Base
+from app.models import Category, KnowledgeEntry, User
 from app.services import (
     ALLOWED_TRANSITIONS,
     WORK_TZ,
     add_business_minutes,
     business_minutes_between,
     parse_triage_output,
+    search_knowledge_base,
 )
 
 
@@ -90,3 +96,56 @@ def test_triage_parser_fails_safe_when_specialist_decision_is_missing():
 
 def test_triage_parser_rejects_non_json_output():
     assert parse_triage_output("Модель не вернула структурированный ответ") is None
+
+
+def test_triage_parser_rejects_missing_category_or_unknown_priority():
+    assert parse_triage_output(
+        '{"priority":"P3","specialist_required":true,"answer":"","questions":[]}'
+    ) is None
+    assert parse_triage_output(
+        '{"category_code":"SOFTWARE","priority":"P9",'
+        '"specialist_required":true,"answer":"","questions":[]}'
+    ) is None
+
+
+def test_knowledge_tool_searches_published_articles_across_categories():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    try:
+        with DBSession(engine) as db:
+            category = Category(code="ACCOUNT", name="Учетные записи")
+            author = User(
+                name="Тестовый автор",
+                email="knowledge-test@example.local",
+                password_hash="not-used",
+                department="ИТ",
+            )
+            db.add_all([category, author])
+            db.flush()
+            published = KnowledgeEntry(
+                title="Сброс пароля Windows",
+                category_id=category.id,
+                problem="Не удается войти в учетную запись после смены пароля",
+                resolution="Проверьте раскладку и обновите сохраненные учетные данные.",
+                keywords="пароль Windows вход учетная запись",
+                status="PUBLISHED",
+                created_by=author.id,
+            )
+            draft = KnowledgeEntry(
+                title="Черновик сброса пароля",
+                category_id=category.id,
+                problem="Не удается войти в учетную запись после смены пароля",
+                resolution="Черновое решение.",
+                keywords="пароль Windows вход",
+                status="DRAFT",
+                created_by=author.id,
+            )
+            db.add_all([published, draft])
+            db.commit()
+
+            results = search_knowledge_base(db, "Не могу сбросить пароль Windows")
+            assert [item["id"] for item in results] == [published.id]
+            assert results[0]["category_code"] == "ACCOUNT"
+            assert results[0]["resolution"].startswith("Проверьте")
+    finally:
+        engine.dispose()
