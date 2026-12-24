@@ -11,6 +11,8 @@ from app.services import (
     add_business_minutes,
     business_minutes_between,
     parse_triage_output,
+    parse_triage_output_detailed,
+    sanitize_llm_debug_content,
     search_knowledge_base,
 )
 
@@ -149,3 +151,40 @@ def test_knowledge_tool_searches_published_articles_across_categories():
             assert results[0]["resolution"].startswith("Проверьте")
     finally:
         engine.dispose()
+
+
+
+def test_triage_parser_extracts_json_from_model_prose_and_code_fence():
+    content = """Готово:
+```json
+{"category_code":"SOFTWARE","priority":"P3","specialist_required":false,
+ "specialist_reason":"","answer":"Перезапустите приложение","questions":[],"knowledge_entry_ids":[]}
+```
+"""
+    result, error = parse_triage_output_detailed(content)
+    assert error is None
+    assert result is not None
+    assert result["category_code"] == "SOFTWARE"
+    assert result["answer"] == "Перезапустите приложение"
+
+
+def test_triage_parser_explains_missing_required_fields():
+    result, error = parse_triage_output_detailed(
+        '{"category_code":"NETWORK","specialist_required":true}'
+    )
+    assert result is None
+    assert error == "Некорректный или отсутствующий priority; ожидается P1, P2, P3 или P4"
+
+
+def test_triage_parser_reports_non_json_generation():
+    result, error = parse_triage_output_detailed("Готово, проверьте настройки сети.")
+    assert result is None
+    assert error == "В ответе не найден JSON-объект"
+
+
+def test_debug_diagnostics_hide_explicit_think_blocks():
+    content = '<think>private reasoning</think>{"priority":"P3"}'
+    sanitized = sanitize_llm_debug_content(content)
+    assert "private reasoning" not in sanitized
+    assert "скрытый блок рассуждений пропущен" in sanitized
+    assert '{"priority":"P3"}' in sanitized
