@@ -234,7 +234,7 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
     && ticket.messages[0]?.author_type === "SYSTEM"
     && String(ticket.messages[0]?.content || "").includes("AI определяет категорию");
   useEffect(() => {
-    if (!isAdmin) { setLlmDebug(null); return; }
+    if (!isAdmin) return;
     let active = true;
     const loadDebug = async () => {
       try {
@@ -290,7 +290,8 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
               LLM_DEBUG_PARSE: "Разбор структурированного ответа",
               LLM_DEBUG_ERROR: "Ошибка запроса",
               LLM_DEBUG_RESPONSE: "Ответ API",
-              LLM_DEBUG_FALLBACK: "Резервная обработка"
+              LLM_DEBUG_FALLBACK: "Резервная обработка",
+              LLM_DEBUG_DECISION_INVALID: "Недопустимое решение модели"
             };
             return <details className="llm-debug-event" key={event.id} open={index === llmDebug.events.length - 1}>
               <summary><b>{labels[event.action] || event.action}</b><small>{formatDate(event.created_at)}</small></summary>
