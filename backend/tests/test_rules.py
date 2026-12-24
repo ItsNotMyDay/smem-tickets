@@ -202,3 +202,15 @@ def test_triage_parser_ignores_json_inside_explicit_think_block():
     assert result is not None
     assert result["category_code"] == "SOFTWARE"
     assert result["priority"] == "P3"
+
+
+
+def test_ticket_message_api_route_is_registered():
+    from app.main import app
+
+    message_routes = [
+        route for route in app.routes
+        if getattr(route, "path", "") == "/api/tickets/{ticket_id}/messages"
+    ]
+    assert len(message_routes) == 1
+    assert "POST" in message_routes[0].methods
