@@ -463,6 +463,7 @@ def process_ticket(ticket_id: str) -> None:
         category_by_code = {item.code.upper(): item for item in active_categories}
         fallback_category = category_by_code.get("OTHER") or active_categories[0]
         if llm_result is not None and llm_result.get("category_code") not in category_by_code:
+            ticket.llm_unavailable = True
             audit(db, "LLM_INVALID_DECISION", None, ticket.id, {
                 "error": "Модель выбрала неизвестную или отключенную категорию",
                 "category_code": llm_result.get("category_code"),
