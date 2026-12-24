@@ -418,36 +418,159 @@ def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
                 "messages": messages,
                 "tools": tools,
                 "tool_choice": "auto",
+                "stream": True,
             }
             request_started = perf_counter()
-            response = client.post(endpoint, headers=headers, json=payload)
-            response.raise_for_status()
-            data = response.json()
+            content_parts: list[str] = []
+            streamed_tool_calls: dict[int, dict[str, Any]] = {}
+            finish_reason = None
+            class _StreamSnapshot:
+                last_length = 0
+                last_time = request_started
+            stream_snapshot = _StreamSnapshot()
+            try:
+                with client.stream("POST", endpoint, headers=headers, json=payload) as response:
+                    response.raise_for_status()
+                    content_type = response.headers.get("content-type", "").lower()
+                    if "text/event-stream" not in content_type:
+                        # Some OpenAI-compatible servers ignore stream=true and return JSON.
+                        data = response.json()
+                        choices = data.get("choices") or []
+                        if not choices or not isinstance(choices[0].get("message"), dict):
+                            if debug_enabled:
+                                _record_llm_debug(db, ticket, "LLM_DEBUG_RESPONSE", {
+                                    "attempt": attempt,
+                                    "elapsed_ms": round((perf_counter() - request_started) * 1000),
+                                    "error": "Провайдер вернул пустой choices/message",
+                                })
+                                db.commit()
+                            return None
+                        message = choices[0]["message"]
+                        raw_content = message.get("content")
+                        tool_calls = message.get("tool_calls") or []
+                        finish_reason = choices[0].get("finish_reason")
+                    else:
+                        for line in response.iter_lines():
+                            if not line or not line.startswith("data:"):
+                                continue
+                            event_data = line[5:].strip()
+                            if event_data == "[DONE]":
+                                break
+                            try:
+                                chunk = json.loads(event_data)
+                            except json.JSONDecodeError:
+                                continue
+                            choices = chunk.get("choices") or []
+                            if not choices:
+                                continue
+                            choice = choices[0]
+                            delta = choice.get("delta") or {}
+                            delta_content = delta.get("content")
+                            if isinstance(delta_content, str):
+                                content_parts.append(delta_content)
+                            elif isinstance(delta_content, list):
+                                content_parts.extend(
+                                    str(part.get("text", ""))
+                                    for part in delta_content
+                                    if isinstance(part, dict) and part.get("text") is not None
+                                )
+
+                            for call_delta in delta.get("tool_calls") or []:
+                                call_index = int(call_delta.get("index", 0))
+                                assembled = streamed_tool_calls.setdefault(call_index, {
+                                    "id": "", "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                })
+                                if call_delta.get("id"):
+                                    assembled["id"] = call_delta["id"]
+                                if call_delta.get("type"):
+                                    assembled["type"] = call_delta["type"]
+                                function_delta = call_delta.get("function") or {}
+                                if function_delta.get("name"):
+                                    assembled["function"]["name"] += function_delta["name"]
+                                if function_delta.get("arguments"):
+                                    assembled["function"]["arguments"] += function_delta["arguments"]
+
+                            if choice.get("finish_reason") is not None:
+                                finish_reason = choice["finish_reason"]
+
+                            if debug_enabled and content_parts:
+                                current_length = sum(len(part) for part in content_parts)
+                                now = perf_counter()
+                                last_length = getattr(stream_snapshot, "last_length", 0)
+                                last_time = getattr(stream_snapshot, "last_time", request_started)
+                                if current_length - last_length >= 300 or (
+                                    current_length > last_length and now - last_time >= 1.5
+                                ):
+                                    visible = sanitize_llm_debug_content(
+                                        "".join(content_parts), limit=30000
+                                    )
+                                    _record_llm_debug(db, ticket, "LLM_DEBUG_STREAM", {
+                                        "attempt": attempt,
+                                        "elapsed_ms": round((now - request_started) * 1000),
+                                        "chars": len(visible),
+                                        "partial": True,
+                                        "content": visible[:12000],
+                                    })
+                                    db.commit()
+                                    stream_snapshot.last_length = current_length
+                                    stream_snapshot.last_time = now
+                if "text/event-stream" in content_type:
+                    raw_content = "".join(content_parts)
+                    tool_calls = [
+                        streamed_tool_calls[index]
+                        for index in sorted(streamed_tool_calls)
+                    ]
+                    message = {"role": "assistant", "content": raw_content or None}
+                    if tool_calls:
+                        message["tool_calls"] = tool_calls
+            except Exception as exc:
+                if debug_enabled:
+                    partial = sanitize_llm_debug_content(
+                        "".join(content_parts), limit=30000
+                    )
+                    if partial:
+                        _record_llm_debug(db, ticket, "LLM_DEBUG_STREAM", {
+                            "attempt": attempt,
+                            "elapsed_ms": round((perf_counter() - request_started) * 1000),
+                            "chars": len(partial),
+                            "partial": True,
+                            "interrupted": True,
+                            "content": partial[:12000],
+                        })
+                    _record_llm_debug(db, ticket, "LLM_DEBUG_ERROR", {
+                        "stage": "generation_stream",
+                        "attempt": attempt,
+                        "error": "%s: %s" % (type(exc).__name__, str(exc)[:700]),
+                    })
+                    db.commit()
+                raise
+
             elapsed_ms = round((perf_counter() - request_started) * 1000)
-            choices = data.get("choices") or []
-            if not choices or not isinstance(choices[0].get("message"), dict):
+            if not isinstance(message, dict):
                 if debug_enabled:
                     _record_llm_debug(db, ticket, "LLM_DEBUG_RESPONSE", {
                         "attempt": attempt,
                         "elapsed_ms": elapsed_ms,
-                        "error": "Провайдер вернул пустой choices/message",
+                        "error": "Провайдер вернул некорректное сообщение ассистента",
                     })
+                    db.commit()
                 return None
-            choice = choices[0]
-            message = choice["message"]
-            tool_calls = message.get("tool_calls") or []
+
+            tool_calls = tool_calls or message.get("tool_calls") or []
             if tool_calls:
                 if debug_enabled:
                     _record_llm_debug(db, ticket, "LLM_DEBUG_TOOL_CALLS", {
                         "attempt": attempt,
                         "elapsed_ms": elapsed_ms,
-                        "finish_reason": choice.get("finish_reason"),
+                        "finish_reason": finish_reason,
                         "count": len(tool_calls),
                         "tools": [
                             str((call.get("function") or {}).get("name") or "unknown")[:100]
                             for call in tool_calls[:8]
                         ],
                     })
+                    db.commit()
                 messages.append(message)
                 for index, tool_call in enumerate(tool_calls):
                     call_id = tool_call.get("id") or "kb-search-%s" % index
@@ -486,7 +609,7 @@ def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
                 _record_llm_debug(db, ticket, "LLM_DEBUG_GENERATION", {
                     "attempt": attempt,
                     "elapsed_ms": elapsed_ms,
-                    "finish_reason": choice.get("finish_reason"),
+                    "finish_reason": finish_reason,
                     "content": user_facing_content[:12000],
                 })
                 _record_llm_debug(db, ticket, "LLM_DEBUG_PARSE", {
@@ -495,6 +618,7 @@ def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
                     "category_code": result.get("category_code") if result else None,
                     "priority": result.get("priority") if result else None,
                 })
+                db.commit()
             if result is not None:
                 result["_searched_entry_ids"] = sorted(searched_entry_ids)
             return result
@@ -504,6 +628,7 @@ def call_local_llm(config: dict, ticket: Ticket, db: Session) -> dict | None:
             "stage": "tool_loop",
             "error": "Модель не вернула финальный ответ после 6 циклов tool calling",
         })
+        db.commit()
     return None
 
 
