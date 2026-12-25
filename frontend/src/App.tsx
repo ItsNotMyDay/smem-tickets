@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import React from "react";
 import {
   Activity, AlertCircle, ArrowLeft, ArrowUpRight, Bell, BookOpen, Check,
@@ -188,21 +188,15 @@ function TicketList({ tickets, onOpen }: { tickets: TicketItem[]; onOpen: (id: s
   </div>;
 }
 
-function NewTicket({ categories, onCancel, onSubmit }: {
-  categories: Category[]; onCancel: () => void; onSubmit: (data: FormData) => Promise<void>;
+function NewTicket({ onCancel, onSubmit }: {
+  onCancel: () => void; onSubmit: (data: FormData) => Promise<void>;
 }) {
   const [subject, setSubject] = useState(""); const [description, setDescription] = useState("");
-  const [category, setCategory] = useState(categories[0]?.id || ""); const [priority, setPriority] = useState("P3");
-  const [deadline, setDeadline] = useState(() => {
-    const date = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    date.setMinutes(date.getMinutes() - date.getTimezoneOffset()); return date.toISOString().slice(0, 16);
-  });
   const [files, setFiles] = useState<File[]>([]); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setError(""); setBusy(true);
     const form = new FormData();
-    form.set("subject", subject); form.set("description", description); form.set("category_id", category);
-    form.set("priority", priority); form.set("requested_deadline", new Date(deadline).toISOString());
+    form.set("subject", subject); form.set("description", description);
     files.forEach((file) => form.append("files", file));
     try { await onSubmit(form); } catch (e) { setError(e instanceof Error ? e.message : "Не удалось создать заявку"); }
     finally { setBusy(false); }
@@ -210,34 +204,33 @@ function NewTicket({ categories, onCancel, onSubmit }: {
   return <div className="page-stack">
     <div className="page-heading"><div><span className="eyebrow muted">Новое обращение</span><h1>Создать заявку</h1><p>Опишите проблему — система зарегистрирует обращение и направит его на первую линию.</p></div><button className="button secondary" onClick={onCancel}><ArrowLeft size={16} /> Назад</button></div>
     <form className="surface-card form-card" onSubmit={submit}>
-      <div className="form-section-title"><span>01</span><div><b>Описание проблемы</b><small>Поля со звёздочкой обязательны</small></div></div>
+      <div className="form-section-title"><span>01</span><div><b>Описание проблемы</b><small>Укажите тему и подробности. Категорию, приоритет и сроки определит AI.</small></div></div>
       <label className="field-label">Тема обращения *<input maxLength={200} required placeholder="Например: Не подключается принтер в отделе продаж" value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
       <label className="field-label">Подробное описание *<textarea required rows={6} placeholder="Что произошло? Когда проблема появилась? Какие действия уже предпринимались?" value={description} onChange={(e) => setDescription(e.target.value)} /></label>
-      <div className="form-two-col">
-        <label className="field-label">Категория *<select required value={category} onChange={(e) => setCategory(e.target.value)}>{categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label className="field-label">Приоритет *<select value={priority} onChange={(e) => setPriority(e.target.value)}><option value="P1">P1 · Критический</option><option value="P2">P2 · Высокий</option><option value="P3">P3 · Средний</option><option value="P4">P4 · Низкий</option></select></label>
-      </div>
-      <label className="field-label">Желаемый срок исполнения *<input type="datetime-local" value={deadline} onChange={(e) => setDeadline(e.target.value)} required /></label>
+      <div className="notice info"><ShieldCheck size={16} /><span>После отправки AI определит категорию и приоритет, рассчитает сроки по SLA, при необходимости найдёт инструкцию в базе знаний или передаст заявку специалисту.</span></div>
       <label className="upload-zone"><input type="file" multiple onChange={(e) => {
         const selected = Array.from(e.target.files || []); setFiles(selected.slice(0, 5));
         if (selected.length > 5) setError("Добавлены первые пять файлов.");
       }} /><Paperclip size={18} /><b>Прикрепить файлы</b><span>До 5 файлов, не более 10 Мбайт каждый</span>{files.length > 0 && <small>{files.map((f) => f.name).join(" · ")}</small>}</label>
       {error && <div className="error-box"><AlertCircle size={16} />{error}</div>}
-      <div className="form-footer"><span><ShieldCheck size={15} /> После отправки заявке присваивается уникальный номер.</span><div><button type="button" className="button secondary" onClick={onCancel}>Отмена</button><button className="button primary" disabled={busy || !category}>{busy ? "Отправка…" : "Отправить заявку"}<ArrowUpRight size={16} /></button></div></div>
+      <div className="form-footer"><span><ShieldCheck size={15} /> После отправки заявке присваивается уникальный номер.</span><div><button type="button" className="button secondary" onClick={onCancel}>Отмена</button><button className="button primary" disabled={busy || !subject.trim() || !description.trim()}>{busy ? "Отправка…" : "Отправить заявку"}<ArrowUpRight size={16} /></button></div></div>
     </form>
   </div>;
 }
-
 function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, onFeedback, onSend }: {
   ticket: TicketDetail; currentUser: User; onBack: () => void; onRefresh: () => void;
   onStatus: (body: any) => Promise<void>; onFeedback: (body: any) => Promise<void>; onSend: (content: string) => Promise<void>;
 }) {
   const [message, setMessage] = useState(""); const [resolution, setResolution] = useState(ticket.resolution || "");
-  const [busy, setBusy] = useState(false); const roles = rolesOf(currentUser);
+  const [busy, setBusy] = useState(false);
+  const roles = rolesOf(currentUser);
   const requester = ticket.requester?.id === currentUser.id;
   const specialist = roles.has("specialist") || isManager(currentUser);
   const canWork = specialist && (!ticket.assignee || ticket.assignee.id === currentUser.id || isManager(currentUser));
   const pendingQuestions = (ticket.questions || []).filter((q: any) => !q.answer);
+  const triagePending = ticket.status === "NEW" && ticket.messages?.length === 1
+    && ticket.messages[0]?.author_type === "SYSTEM"
+    && String(ticket.messages[0]?.content || "").includes("AI определяет категорию");
   async function run(action: () => Promise<void>) { setBusy(true); try { await action(); } finally { setBusy(false); } }
   return <div className="page-stack">
     <div className="detail-topline"><button className="back-link" onClick={onBack}><ArrowLeft size={16} /> Все заявки</button><button className="icon-button" title="Обновить" onClick={onRefresh}><Activity size={17} /></button></div>
@@ -248,8 +241,9 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
           <h1>{ticket.subject}</h1>
           <div className="detail-subline"><span>{ticket.category.name}</span><span>Создана {formatDate(ticket.created_at)}</span></div>
           <p className="ticket-description">{ticket.description}</p>
+          {triagePending && <div className="notice info"><Sparkles size={16} /><span>AI анализирует обращение: определяет категорию и приоритет, рассчитывает SLA и проверяет базу знаний. Карточка обновится автоматически.</span></div>}
           {ticket.attachments?.length > 0 && <div className="attachments"><b>Вложения</b>{ticket.attachments.map((file: any) => <button key={file.id} className="attachment-link" onClick={() => downloadFile(file.url, file.name)}><FileText size={15} />{file.name}<Download size={13} /></button>)}</div>}
-          {ticket.llm_unavailable && <div className="notice warning"><AlertCircle size={16} /><span>Локальная AI-модель недоступна. Заявка передана специалисту без автоматической обработки.</span></div>}
+          {ticket.llm_unavailable && <div className="notice warning"><AlertCircle size={16} /><span>AI не завершил автоматическую обработку. Заявка передана специалисту.</span></div>}
           {ticket.status === "WAITING" && ticket.waiting_reason && <div className="notice info"><Clock3 size={16} /><span>{ticket.waiting_reason}{ticket.waiting_until ? " · плановый срок " + formatDate(ticket.waiting_until) : ""}</span></div>}
         </section>
         <section className="surface-card conversation-card">
@@ -267,8 +261,8 @@ function TicketDetailView({ ticket, currentUser, onBack, onRefresh, onStatus, on
       <aside className="detail-aside">
         <section className="surface-card side-card"><div className="section-heading"><h3>Карточка заявки</h3></div>
           <InfoLine label="Заявитель" value={ticket.requester?.name} /><InfoLine label="Исполнитель" value={ticket.assignee?.name || "Не назначен"} />
-          <InfoLine label="Желаемый срок" value={formatDate(ticket.requested_deadline)} /><InfoLine label="Ответить до" value={formatDate(ticket.first_response_deadline)} />
-          <InfoLine label="Решить до" value={formatDate(ticket.resolution_deadline)} /><InfoLine label="Возвраты" value={String(ticket.returned_count || 0)} />
+          <InfoLine label="Ответить до" value={formatDate(ticket.first_response_deadline)} />
+          <InfoLine label="Срок решения (SLA)" value={formatDate(ticket.resolution_deadline)} /><InfoLine label="Возвраты" value={String(ticket.returned_count || 0)} />
           {ticket.previous_request_id && <InfoLine label="Предыдущая заявка" value={ticket.previous_request_id.slice(0, 8)} />}
         </section>
         {requester && ticket.status === "RESOLVED" && <section className="surface-card side-card action-card"><span className="eyebrow muted">Проверьте результат</span><h3>Проблема устранена?</h3><p>После подтверждения заявка будет закрыта. Её также можно вернуть на доработку.</p>
@@ -488,7 +482,7 @@ function ReportsPage({ summary }: { summary: Summary | null }) {
 }
 
 function AdminPage() {
-  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 20, enabled: false, confidence_threshold: 0.75 });
+  const [config, setConfig] = useState<any>({ base_url: "", model: "", api_key: "", timeout: 120, enabled: false });
   const [users, setUsers] = useState<User[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sla, setSla] = useState<any[]>([]);
@@ -602,9 +596,9 @@ function AdminPage() {
         <div><span className="eyebrow muted">OpenAI-compatible endpoint</span><h2><Sparkles size={19} /> Локальная языковая модель</h2></div>
         <span className={"publish-state " + (config.enabled ? "published" : "draft")}>{config.enabled ? "Включена" : "Отключена"}</span>
       </div>
-      <div className="notice info"><ShieldCheck size={16} /><span>Запросы отправляются на указанный внутренний адрес. Подключение к внешнему интернету не требуется.</span></div>
+      <div className="notice info"><ShieldCheck size={16} /><span>Модель должна поддерживать OpenAI-compatible tool calling: она сама вызывает поиск по опубликованной базе знаний и принимает решение о передаче специалисту.</span></div>
       <label className="toggle-line">
-        <span><b>Использовать AI-первую линию</b><small>При сбое модель отключается для заявки, а обращение направляется специалисту.</small></span>
+        <span><b>Использовать AI-первую линию</b><small>Если API недоступен или ответ не проходит проверку, конкретная заявка передается специалисту.</small></span>
         <input type="checkbox" checked={config.enabled} onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} />
       </label>
       <label className="field-label">Базовый URL API<input placeholder="http://127.0.0.1:3000/v1" value={config.base_url} onChange={(e) => setConfig({ ...config, base_url: e.target.value })} /></label>
@@ -612,7 +606,7 @@ function AdminPage() {
       <label className="field-label">API key<input type="password" placeholder={config.api_key_configured ? "Ключ сохранён — введите новый, чтобы заменить" : "Оставьте пустым, если авторизация не нужна"} value={config.api_key} onChange={(e) => setConfig({ ...config, api_key: e.target.value })} /></label>
       <div className="form-two-col">
         <label className="field-label">Тайм-аут, секунд<input type="number" min="1" max="180" value={config.timeout} onChange={(e) => setConfig({ ...config, timeout: Number(e.target.value) })} /></label>
-        <label className="field-label">Порог совпадения базы знаний<input type="number" min="0" max="1" step="0.05" value={config.confidence_threshold} onChange={(e) => setConfig({ ...config, confidence_threshold: Number(e.target.value) })} /></label>
+        
       </div>
       <div className="form-footer">
         <span>Ожидается POST /v1/chat/completions. Сначала сохраните параметры, затем проверьте соединение.</span>
@@ -674,6 +668,41 @@ function App() {
   const [selectedId, setSelectedId] = useState(""); const [detail, setDetail] = useState<TicketDetail | null>(null);
   const [loading, setLoading] = useState(false); const [error, setError] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false); const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [notificationToast, setNotificationToast] = useState<NotificationItem | null>(null);
+  const [desktopPermission, setDesktopPermission] = useState(() =>
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported"
+  );
+  const knownNotificationIds = useRef<Set<string> | null>(null);
+
+  function syncNotifications(items: NotificationItem[]) {
+    const currentIds = new Set(items.map((item) => item.id));
+    const previousIds = knownNotificationIds.current;
+    knownNotificationIds.current = new Set([...(previousIds || []), ...currentIds].slice(-500));
+    setNotifications(items);
+    if (!previousIds) return;
+
+    const incoming = items.filter((item) => !previousIds.has(item.id));
+    if (incoming.length === 0) return;
+    const latest = incoming[0];
+    setNotificationToast(latest);
+
+    if ((document.hidden || !document.hasFocus()) && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      incoming.slice(0, 5).forEach((item) => {
+        const desktop = new Notification(item.title, { body: item.message, tag: item.id });
+        desktop.onclick = () => {
+          window.focus();
+          if (item.ticket_id) void markRead(item);
+          desktop.close();
+        };
+      });
+    }
+  }
+
+  useEffect(() => {
+    if (!notificationToast) return;
+    const timer = window.setTimeout(() => setNotificationToast(null), 7000);
+    return () => window.clearTimeout(timer);
+  }, [notificationToast?.id]);
 
   async function refreshAll() {
     setLoading(true);
@@ -682,7 +711,7 @@ function App() {
         api<TicketItem[]>("/tickets"), api<Category[]>("/catalog/categories"),
         api<Summary>("/reports/summary"), api<NotificationItem[]>("/notifications")
       ]);
-      setTickets(ticketData); setCategories(categoryData); setSummary(reportData); setNotifications(notificationData); setError("");
+      setTickets(ticketData); setCategories(categoryData); setSummary(reportData); syncNotifications(notificationData); setError("");
     } catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить данные"); }
     finally { setLoading(false); }
   }
@@ -701,6 +730,56 @@ function App() {
     api<User>("/auth/me").then(setUser).catch(() => { setToken(""); setTokenState(""); setUser(null); });
   }, [token]);
   useEffect(() => { if (user) refreshAll(); }, [user]);
+  useEffect(() => {
+    if (!user || !token) return;
+    let active = true;
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const latest = await api<NotificationItem[]>("/notifications");
+        if (active) syncNotifications(latest);
+      } catch {
+        // Notification polling is best-effort; do not interrupt the current screen.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void poll();
+    const interval = window.setInterval(poll, 3000);
+    const onVisibilityChange = () => { if (!document.hidden) void poll(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [user?.id, token]);
+  useEffect(() => {
+    if (!selectedId || !detail || view !== "ticket-detail") return;
+    const pending = detail.status === "NEW" && detail.messages?.length === 1
+      && detail.messages[0]?.author_type === "SYSTEM"
+      && String(detail.messages[0]?.content || "").includes("AI определяет категорию");
+    let attempts = 0;
+    const interval = window.setInterval(async () => {
+      attempts += 1;
+      try {
+        const updated = await api<TicketDetail>("/tickets/" + selectedId);
+        const changed = updated.version !== detail.version
+          || updated.status !== detail.status
+          || updated.messages?.length !== detail.messages?.length;
+        if (changed) {
+          setDetail(updated);
+          setTickets(await api<TicketItem[]>("/tickets"));
+        }
+      } catch {
+        // Keep polling while the server is processing the ticket.
+      }
+      if (pending && attempts >= 480) window.clearInterval(interval);
+    }, pending ? 1500 : 4000);
+    return () => window.clearInterval(interval);
+  }, [selectedId, view, detail?.status, detail?.messages?.length]);
   function handleLogin(newToken: string, person: User) { setTokenState(newToken); setUser(person); }
   function logout() { setToken(""); setTokenState(""); setUser(null); setDetail(null); setView("dashboard"); }
   async function createTicket(data: FormData) {
@@ -713,7 +792,15 @@ function App() {
   async function markRead(item: NotificationItem) {
     await api("/notifications/" + item.id + "/read", { method: "PATCH" });
     setNotifications((old) => old.map((n) => n.id === item.id ? { ...n, is_read: true } : n));
+    setNotificationsOpen(false);
     if (item.ticket_id) openTicket(item.ticket_id);
+  }
+  async function enableDesktopNotifications() {
+    if (typeof Notification === "undefined") return;
+    try {
+      const permission = await Notification.requestPermission();
+      setDesktopPermission(permission);
+    } catch { /* Browser permission may be unavailable. */ }
   }
 
   if (!token || !user) return <Login onLogin={handleLogin} />;
@@ -739,15 +826,33 @@ function App() {
     <main className="main-area">
       <header className="topbar"><div className="topbar-left"><button className="mobile-menu" onClick={() => setSidebarOpen(true)}>☰</button><div className="breadcrumbs">Строймет <span>/</span> <b>{nav.find((n) => n.id === view)?.label || (view === "new-ticket" ? "Новая заявка" : view === "ticket-detail" ? "Карточка заявки" : "Рабочая область")}</b></div></div>
         <div className="topbar-right"><span className="system-state"><i /> Система активна</span><div className="notification-wrap"><button className="icon-button notification-button" onClick={() => setNotificationsOpen(!notificationsOpen)}><Bell size={18} />{unread > 0 && <i>{unread > 9 ? "9+" : unread}</i>}</button>
-          {notificationsOpen && <div className="notification-popover"><div className="popover-head"><b>Уведомления</b><button onClick={() => setNotificationsOpen(false)}><X size={15} /></button></div>{notifications.length ? notifications.slice(0, 8).map((item) => <button key={item.id} className={"notification-item " + (!item.is_read ? "unread" : "")} onClick={() => markRead(item)}><b>{item.title}</b><span>{item.message}</span><small>{formatDate(item.created_at)}</small></button>) : <div className="popover-empty">Новых уведомлений нет</div>}</div>}
+          {notificationsOpen && <div className="notification-popover"><div className="popover-head"><b>Уведомления</b><button onClick={() => setNotificationsOpen(false)}><X size={15} /></button></div>
+            {desktopPermission === "default" && <button className="text-button" style={{ padding: "8px 0", fontSize: 10 }} onClick={enableDesktopNotifications}>Включить уведомления рабочего стола</button>}
+            {desktopPermission === "denied" && <small style={{ display: "block", padding: "6px 0", color: "#929eac", fontSize: 9 }}>Браузер заблокировал системные уведомления. Разрешите их в настройках сайта.</small>}
+            {notifications.length ? notifications.slice(0, 8).map((item) => <button key={item.id} className={"notification-item " + (!item.is_read ? "unread" : "")} onClick={() => markRead(item)}><b>{item.title}</b><span>{item.message}</span><small>{formatDate(item.created_at)}</small></button>) : <div className="popover-empty">Новых уведомлений нет</div>}</div>}
         </div><div className="topbar-avatar" title={user.name}>{user.name.slice(0, 1).toUpperCase()}</div></div>
       </header>
+      {notificationToast && <div
+        role="button"
+        tabIndex={0}
+        onClick={() => { const item = notificationToast; setNotificationToast(null); void markRead(item); }}
+        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); const item = notificationToast; setNotificationToast(null); void markRead(item); } }}
+        style={{ position: "fixed", right: 24, bottom: 24, zIndex: 50, width: "min(360px, calc(100vw - 32px))", display: "flex", alignItems: "flex-start", gap: 12, padding: 16, background: "#ffffff", border: "1px solid #dfe6f0", borderRadius: 12, boxShadow: "0 12px 35px #17263a24", cursor: "pointer" }}
+      >
+        <span style={{ width: 34, height: 34, borderRadius: 9, background: "#edf3ff", color: "#356be8", display: "grid", placeItems: "center", flex: "none" }}><Bell size={17} /></span>
+        <span style={{ display: "grid", gap: 4, minWidth: 0, flex: 1 }}>
+          <b style={{ fontSize: 12, color: "#26364b" }}>{notificationToast.title}</b>
+          <span style={{ fontSize: 11, color: "#718197", lineHeight: 1.5 }}>{notificationToast.message}</span>
+          <small style={{ fontSize: 9, color: "#9aa5b2" }}>Нажмите, чтобы открыть заявку</small>
+        </span>
+        <button aria-label="Закрыть уведомление" onClick={(event) => { event.stopPropagation(); setNotificationToast(null); }} style={{ border: 0, background: "transparent", color: "#8b97a7", cursor: "pointer", padding: 0 }}><X size={15} /></button>
+      </div>}
       <div className="content-area">
         {error && <div className="error-box global-error"><AlertCircle size={16} />{error}<button onClick={() => setError("")}><X size={14} /></button></div>}
         {loading && <div className="loading-line" />}
         {view === "dashboard" && <Dashboard summary={summary} tickets={tickets} onOpen={openTicket} onCreate={() => setView("new-ticket")} />}
         {view === "tickets" && <TicketList tickets={tickets} onOpen={openTicket} />}
-        {view === "new-ticket" && <NewTicket categories={categories} onCancel={() => setView("dashboard")} onSubmit={createTicket} />}
+        {view === "new-ticket" && <NewTicket onCancel={() => setView("dashboard")} onSubmit={createTicket} />}
         {view === "ticket-detail" && detail && <TicketDetailView ticket={detail} currentUser={user} onBack={() => setView("tickets")} onRefresh={reloadDetail} onStatus={updateStatus} onFeedback={sendFeedback} onSend={sendMessage} />}
         {view === "ticket-detail" && !detail && <EmptyState title="Заявка загружается" text="Обновите страницу, если карточка не открылась." />}
         {view === "knowledge" && <KnowledgePage canEdit={canEditKnowledge} canPublish={roles.has("admin")} currentUserId={user.id} />}

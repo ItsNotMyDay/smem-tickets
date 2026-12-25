@@ -28,8 +28,8 @@ from .security import create_access_token, get_current_user, hash_password, requ
 from .services import (
     ALLOWED_TRANSITIONS, PRIORITY_LABELS, ROLE_LABELS, STATUS_LABELS,
     add_business_minutes, add_message, audit, business_minutes_between,
-    call_local_llm, choose_assignee, config_values, notify, process_ticket,
-    run_scheduler, sla_minutes
+    call_local_llm, choose_assignee, config_values, notify,
+    notify_ticket_message_participant, process_ticket, run_scheduler, sla_minutes
 )
 
 APP_NAME = "SMEM Tickets"
@@ -106,9 +106,8 @@ class LLMConfigBody(BaseModel):
     base_url: str = ""
     model: str = ""
     api_key: str = ""
-    timeout: int = Field(default=20, ge=1, le=180)
+    timeout: int = Field(default=120, ge=1, le=180)
     enabled: bool = False
-    confidence_threshold: float = Field(default=0.75, ge=0, le=1)
 
 
 class SLABody(BaseModel):
@@ -361,9 +360,6 @@ async def create_ticket(
     background_tasks: BackgroundTasks,
     subject: str = Form(...),
     description: str = Form(...),
-    category_id: str = Form(...),
-    priority: str = Form("P3"),
-    requested_deadline: str = Form(...),
     files: list[UploadFile] = File(default=[]),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
@@ -372,19 +368,6 @@ async def create_ticket(
     subject, description = subject.strip(), description.strip()
     if not subject or len(subject) > 200 or not description:
         raise HTTPException(422, "Укажите тему (до 200 символов) и описание проблемы")
-    if priority not in PRIORITY_LABELS:
-        raise HTTPException(422, "Неизвестный приоритет")
-    category = db.query(Category).filter(Category.id == category_id, Category.is_active.is_(True)).first()
-    if not category:
-        raise HTTPException(422, "Выберите действующую категорию")
-    if not requested_deadline:
-        raise HTTPException(422, "Укажите желаемый срок исполнения")
-    try:
-        desired = datetime.fromisoformat(requested_deadline.replace("Z", "+00:00"))
-        if desired.tzinfo is None:
-            desired = desired.replace(tzinfo=timezone.utc)
-    except ValueError:
-        raise HTTPException(422, "Некорректный желаемый срок исполнения")
     if len(files) > MAX_FILES:
         raise HTTPException(413, "Можно прикрепить не более пяти файлов")
     if idempotency_key:
@@ -393,26 +376,44 @@ async def create_ticket(
             if existing.requester_id != user.id:
                 raise HTTPException(409, "Ключ идемпотентности уже использован")
             return ticket_summary(existing)
-    response_minutes, resolution_minutes = sla_minutes(db, priority)
+
+    # These are temporary defaults only. AI triage replaces category and priority
+    # and calculates final SLA deadlines before answering or routing the ticket.
+    default_category = db.query(Category).filter(
+        Category.code == "OTHER",
+        Category.is_active.is_(True),
+    ).first()
+    if not default_category:
+        default_category = db.query(Category).filter(
+            Category.is_active.is_(True)
+        ).order_by(Category.code).first()
+    if not default_category:
+        raise HTTPException(503, "Нет активных категорий для регистрации заявки")
+
     now = utcnow()
+    response_minutes, resolution_minutes = sla_minutes(db, "P3")
     ticket_id = str(uuid4())
     ticket = Ticket(
         id=ticket_id,
         number="ST-%s-%s" % (now.strftime("%y%m%d"), uuid4().hex[:6].upper()),
         subject=subject,
         description=description,
-        category_id=category.id,
-        priority=priority,
+        category_id=default_category.id,
+        priority="P3",
         status="NEW",
         requester_id=user.id,
-        requested_deadline=desired,
+        requested_deadline=None,
         first_response_deadline=add_business_minutes(now, response_minutes),
         resolution_deadline=add_business_minutes(now, resolution_minutes),
         idempotency_key=idempotency_key[:128] if idempotency_key else None,
     )
     db.add(ticket)
     db.flush()
-    add_message(db, ticket, "Заявка зарегистрирована. Выполняется первичная обработка.", user.id, "SYSTEM")
+    add_message(
+        db, ticket,
+        "Заявка зарегистрирована. AI определяет категорию, приоритет и сроки, затем проверит базу знаний.",
+        user.id, "SYSTEM"
+    )
     saved_paths = []
     try:
         for upload in files:
@@ -431,7 +432,7 @@ async def create_ticket(
                 content_type=upload.content_type or "application/octet-stream",
                 size=len(data), sha256=hashlib.sha256(data).hexdigest(),
             ))
-        audit(db, "TICKET_CREATED", user.id, ticket.id, {"priority": priority, "category": category.code})
+        audit(db, "TICKET_CREATED", user.id, ticket.id, {"triage": "pending"})
         db.commit()
     except Exception:
         db.rollback()
@@ -441,6 +442,7 @@ async def create_ticket(
     background_tasks.add_task(process_ticket, ticket.id)
     db.refresh(ticket)
     return ticket_summary(ticket)
+
 
 
 @app.get("/api/tickets/{ticket_id}")
@@ -557,13 +559,18 @@ def add_ticket_message(
     if ticket.status == "CLOSED":
         raise HTTPException(409, "Нельзя добавлять сообщения в закрытую заявку")
     author_type = "IT_SPECIALIST" if "specialist" in role_codes(user) or is_manager(user) else "USER"
-    add_message(db, ticket, body.content.strip(), user.id, author_type)
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(422, "Сообщение не может быть пустым")
+    add_message(db, ticket, content, user.id, author_type)
+
+    recipient_notified = False
     if ticket.status == "WAITING" and ticket.requester_id == user.id:
         was_ai_clarification = ticket.waiting_reason == "Ожидается уточнение от заявителя"
         if was_ai_clarification:
             for question in ticket.questions:
                 if question.answer is None:
-                    question.answer = body.content.strip()
+                    question.answer = content
                     question.answered_at = utcnow()
         now = utcnow()
         for period in ticket.waiting_periods:
@@ -577,13 +584,26 @@ def add_ticket_message(
         if was_ai_clarification:
             background_tasks.add_task(process_ticket, ticket.id)
         elif ticket.assignee_id:
-            notify(db, ticket.assignee_id, "Новое сообщение", "По заявке %s поступила информация; работа возобновлена." % ticket.number, ticket.id)
+            notify(
+                db, ticket.assignee_id, "Новое сообщение от заявителя",
+                "По заявке %s поступила дополнительная информация; работа возобновлена." % ticket.number,
+                ticket.id,
+            )
+            recipient_notified = True
         else:
             assignee = choose_assignee(db, ticket.category_id)
             ticket.assignee_id = assignee.id if assignee else None
-            notify(db, ticket.assignee_id, "Заявка возобновлена", "Заявка %s требует продолжения работы." % ticket.number, ticket.id)
-    elif ticket.assignee_id and ticket.assignee_id != user.id:
-        notify(db, ticket.assignee_id, "Новое сообщение", "По заявке %s появилось новое сообщение." % ticket.number, ticket.id)
+            if ticket.assignee_id:
+                notify(
+                    db, ticket.assignee_id, "Новое сообщение от заявителя",
+                    "Заявка %s возобновлена и требует продолжения работы." % ticket.number,
+                    ticket.id,
+                )
+                recipient_notified = True
+
+    if not recipient_notified:
+        notify_ticket_message_participant(db, ticket, user.id, author_type)
+
     ticket.version += 1
     audit(db, "MESSAGE_ADDED", user.id, ticket.id, {"author_type": author_type})
     db.commit()
@@ -826,12 +846,48 @@ def update_user(user_id: str, body: UserUpdateBody, db: Session = Depends(get_db
     return user_payload(target)
 
 
+@app.get("/api/admin/tickets/{ticket_id}/llm-debug")
+def admin_ticket_llm_debug(
+    ticket_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin")),
+):
+    if not config_values(db)["debug_enabled"]:
+        return {"enabled": False, "events": []}
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(404, "Заявка не найдена")
+    events = (
+        db.query(AuditLog)
+        .filter(
+            AuditLog.ticket_id == ticket_id,
+            AuditLog.action.like("LLM_DEBUG_%"),
+        )
+        .order_by(AuditLog.created_at.asc())
+        .limit(100)
+        .all()
+    )
+    return {
+        "enabled": True,
+        "events": [
+            {
+                "id": item.id,
+                "action": item.action,
+                "created_at": item.created_at.isoformat(),
+                "details": item.details or {},
+            }
+            for item in events
+        ],
+    }
+
+
 @app.get("/api/admin/config")
 def get_admin_config(db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
     cfg = config_values(db)
     return {
         "base_url": cfg["base_url"], "model": cfg["model"], "timeout": cfg["timeout"],
-        "enabled": cfg["enabled"], "confidence_threshold": cfg["confidence_threshold"],
+        "enabled": cfg["enabled"],
+        "debug_enabled": cfg["debug_enabled"],
         "api_key_configured": bool(cfg["api_key"]),
     }
 
@@ -843,7 +899,6 @@ def update_admin_config(body: LLMConfigBody, db: Session = Depends(get_db), user
     values.update({
         "base_url": body.base_url.strip(), "model": body.model.strip(),
         "timeout": body.timeout, "enabled": body.enabled,
-        "confidence_threshold": body.confidence_threshold,
     })
     if body.api_key:
         values["api_key"] = body.api_key
@@ -868,13 +923,47 @@ def test_llm_config(db: Session = Depends(get_db), user: User = Depends(require_
         headers["Authorization"] = "Bearer " + cfg["api_key"]
     try:
         import httpx
+        test_tool = [{
+            "type": "function",
+            "function": {
+                "name": "search_knowledge_base",
+                "description": "Test tool call used to verify the model's tool-calling support.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+        }]
         with httpx.Client(timeout=cfg["timeout"]) as client:
             response = client.post(endpoint, headers=headers, json={
-                "model": cfg["model"], "messages": [{"role": "user", "content": "Ответь одним словом: OK"}],
+                "model": cfg["model"],
+                "messages": [
+                    {"role": "system", "content": "Для проверки обязательно вызови инструмент search_knowledge_base."},
+                    {"role": "user", "content": "Вызови search_knowledge_base с query='проверка подключения'."},
+                ],
+                "tools": test_tool,
+                "tool_choice": "auto",
                 "temperature": 0,
             })
             response.raise_for_status()
-        return {"ok": True, "message": "Модель ответила на тестовый запрос"}
+            data = response.json()
+        message = (data.get("choices") or [{}])[0].get("message") or {}
+        tool_calls = message.get("tool_calls") or []
+        tool_supported = any(
+            (call.get("function") or {}).get("name") == "search_knowledge_base"
+            for call in tool_calls
+        )
+        if not tool_supported:
+            raise HTTPException(
+                502,
+                "API доступен, но модель не вызвала инструмент search_knowledge_base. "
+                "Проверьте поддержку tool calling и совместимый chat template.",
+            )
+        return {"ok": True, "message": "Подключение работает, модель умеет вызывать поиск по базе знаний"}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(502, "Не удалось связаться с LLM API: %s" % str(exc)[:300])
 

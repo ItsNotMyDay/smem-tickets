@@ -31,8 +31,8 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_TIMEOUT: ${LLM_TIMEOUT:-20}
-      LLM_CONFIDENCE_THRESHOLD: ${LLM_CONFIDENCE_THRESHOLD:-0.75}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-120}
+      LLM_DEBUG: ${LLM_DEBUG:-false}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
